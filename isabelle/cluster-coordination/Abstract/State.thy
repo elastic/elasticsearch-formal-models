@@ -31,8 +31,7 @@ text \<open>
     the history \<open>candidate\<close> had accepted when it won, and \<open>election_committed_configuration\<close> is its last
     committed configuration then.
   \<^item> \<open>publications_sent\<close>: every publication history that has been published, by its owner.
-  \<^item> \<open>publications_accepted node\<close>: the publication history that node \<open>node\<close> has accepted
-    (\<open>durable_history\<close>).
+  \<^item> \<open>publications_accepted node\<close>: the publication history that node \<open>node\<close> has accepted.
   \<^item> \<open>last_committed_configuration_of node\<close>: the last configuration committed by node \<open>node\<close>.
   \<^item> \<open>publish_responses_sent (node, publication_history)\<close>: node \<open>node\<close> sent a \<open>PublishResponse\<close> acknowledging history \<open>publication_history\<close>.
   \<^item> \<open>publications_committed\<close>: the histories with a quorum of acknowledgements, for which a commit may be
