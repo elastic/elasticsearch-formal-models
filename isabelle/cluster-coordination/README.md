@@ -1,7 +1,6 @@
 # Isabelle/HOL model of cluster coordination
 
-The `Elasticsearch_Cluster_Coordination` session (see `ROOT`) models Elasticsearch cluster coordination
-and proves safety properties of it, including linearizability of a client-facing register service built on top.
+The `Elasticsearch_Cluster_Coordination` session (see `ROOT`) models Elasticsearch cluster coordination as at `e5b00efe0558` and proves safety properties of it, including linearizability of a client-facing register service built on top.
 
 The theories are organised in layers, each refining the one before:
 
