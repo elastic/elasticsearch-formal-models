@@ -452,6 +452,10 @@ fun java_call :: "java_state \<Rightarrow> java_action \<Rightarrow> java_state"
                 else last_published_version candidate_state)
             \<rparr>)
             {})"
+(* HandleClientValue handling modelled slightly more coarsely than in the Java: here we broadcast a Publish_Msg for every node in the
+   universe, regardless of whether they're running or known to this node or not. The Java implementation only publishes to nodes in the
+   cluster state being published. Doesn't affect safety and we don't model liveness here where that overapproximation might be more of
+   a concern. *)
 | "java_call
        state
        (Java_Handle_Client_Value leader new_term version new_value new_config previous_config)
@@ -497,6 +501,9 @@ fun java_call :: "java_state \<Rightarrow> java_action \<Rightarrow> java_state"
             {Response_Msg node (node_role node_memory_state) sender (publication_position request)
              | sender. Publish_Msg sender (address_of state node) request new_value \<in> java_messages state
                \<and> address_node sender = publication_owner request})"
+(* PublishResponse handling modelled slightly more coarsely than in the Java: here we broadcast a Commit_Msg for every Publish_Msg
+   that got sent, but the Java only emits ApplyCommit messages for responses received. Doesn't affect safety and we don't model
+   liveness here where that overapproximation might be more of a concern. *)
 | "java_call state (Java_Handle_Publish_Response voter voter_role leader position) =
     (let leader_state = java_memory state leader;
          new_votes = (if voter_role = Master_Eligible
