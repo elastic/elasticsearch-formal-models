@@ -27,6 +27,16 @@ handles replication requests.
 - [TLA+ specification](ReplicaEngine/tla/ReplicaEngine.tla)
 - [TLC model checking configuration](ReplicaEngine/tla/ReplicaEngine.toolbox/ReplicaEngine___model.launch)
 
+### Real-time get and the live version map
+
+A TLA+ model of how the engine serves real-time gets through the
+[live version map](https://github.com/elastic/elasticsearch/blob/795c88776b080480bab955e284c6ae64898420f5/server/src/main/java/org/elasticsearch/index/engine/LiveVersionMap.java),
+in stateful and in stateless Elasticsearch, at the granularity of the
+implementation.
+
+- [TLA+ specification](RealTimeGet/tla/RealTimeGet.tla)
+- [Description, TLC configurations and how to run them](RealTimeGet/README.md)
+
 ### Alternative cluster coordination model
 
 The alternative cluster coordination TLA+ model consists of two files:
