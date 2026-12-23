@@ -42,6 +42,11 @@ The alternative cluster consensus Isabelle model consists of the following theor
 - [The proof that each slot is consistent, based on Lamport's Synod algorithm](cluster/isabelle/OneSlot.thy)
 - [The proof that the implementation ensures consistency](cluster/isabelle/Zen.thy)
 
+### Cluster coordination Isabelle/HOL model
+
+A more detailed Isabelle/HOL model of cluster coordination, covering the abstract protocol, a model of the Java implementation and
+a linearizable client service, is in [isabelle/cluster-coordination](isabelle/cluster-coordination/README.md).
+
 ## How to edit/run TLA+:
 
 - Install the [TLA Toolbox](http://research.microsoft.com/en-us/um/people/lamport/tla/toolbox.html)
