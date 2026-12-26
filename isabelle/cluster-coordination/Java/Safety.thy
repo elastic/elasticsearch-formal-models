@@ -6,8 +6,11 @@ section \<open>Correctness of the Java model\<close>
 
 text \<open>
   The safety properties of the protocol hold of every state that the Java model can reach, that is,
-  after any sequence of calls that respects the caller contract, with arbitrary restarts, delays,
-  duplication and reordering of messages. The messages that a node can ever receive are those in
+  after any sequence of calls that respects the caller contract, with arbitrary restarts (each recovering
+  any one of the disk states that the node might recover, including older ones of a node that is not
+  master-eligible), delays, duplication and reordering of messages. The set of recoverable disk states
+  over-approximates what a real node might recover, which is safe, and the link between this model and the
+  Java remains a transcription by hand. The messages that a node can ever receive are those in
   the messages set.
 
   \<^item> The nodes never disagree about who leads (\<open>one_leader_per_term\<close>,

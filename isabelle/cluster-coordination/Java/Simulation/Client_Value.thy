@@ -101,7 +101,7 @@ next
   \<rparr>"
   let ?new_messages = "{Publish_Msg (address_of state leader) (address_of state destination) ?request new_value
                         | destination. True}"
-  let ?next_state = "(java_set state leader (disk_of ?next_leader_state) (?next_leader_state))\<lparr>java_messages := java_messages state \<union> ?new_messages\<rparr>"
+  let ?next_state = "(java_set state leader {disk_of ?next_leader_state} (?next_leader_state))\<lparr>java_messages := java_messages state \<union> ?new_messages\<rparr>"
   from checks have won: "election_won ?leader_state"
     and published_version: "last_published_version ?leader_state = position_version (last_accepted_position ?leader_state)"
     and term_matches: "new_term = current_term ?leader_state"
@@ -228,14 +228,14 @@ next
   proof (rule link_update[OF link transition_grows[OF step], where new_state = ?next_state and node = leader])
     show "\<And>other_node. other_node \<noteq> leader \<Longrightarrow>
       java_memory ?next_state other_node = java_memory state other_node
-      \<and> java_disk ?next_state other_node = java_disk state other_node" by simp
+      \<and> java_disks ?next_state other_node = java_disks state other_node" by simp
     show "node_role (java_memory ?next_state leader) = Master_Eligible \<Longrightarrow>
       node_link initial_configuration ?next_abstract_state leader (java_memory ?next_state leader)"
       using new_link by simp
     show "\<And>other_node. other_node \<noteq> leader \<Longrightarrow> node_frame abstract_state ?next_abstract_state other_node"
       by (rule frame)
     show "node_role (java_memory ?next_state leader) = Master_Eligible \<Longrightarrow>
-      java_disk ?next_state leader = disk_of (java_memory ?next_state leader)" by simp
+      java_disks ?next_state leader = {disk_of (java_memory ?next_state leader)}" by simp
     show "node_role (java_memory ?next_state leader) = Master_Eligible \<Longrightarrow>
       \<forall>voter\<in>publish_votes (java_memory ?next_state leader).
         Response_Msg
@@ -245,7 +245,7 @@ next
             (last_published_position (java_memory ?next_state leader))
           \<in> java_messages ?next_state"
       by simp
-    show "node_role (java_memory ?next_state leader) = Data_Only \<Longrightarrow>
+    show "node_role (java_memory ?next_state leader) \<noteq> Master_Eligible \<Longrightarrow>
       memory_link ?next_abstract_state leader (java_memory ?next_state leader)"
       using master by simp
     show "node_role (java_memory ?next_state leader) \<noteq> Master_Eligible \<Longrightarrow>
@@ -259,7 +259,7 @@ next
           ?next_abstract_state
           leader
           (java_memory ?next_state leader)
-          (java_disk ?next_state leader)"
+          (java_disks ?next_state leader)"
       using master by simp
     show "java_messages state \<subseteq> java_messages ?next_state" by simp
     show "\<And>message. message \<in> java_messages ?next_state \<Longrightarrow> message \<notin> java_messages state \<Longrightarrow>

@@ -9,10 +9,16 @@ text \<open>
   A Java call that respects the caller contract is simulated by at most one transition of the
   abstract model, or by a chain of silent transitions (\<open>abstract_moves\<close>). A call that changes the
   persisted state of a master-eligible node, or that publishes or commits, is a transition. A call
-  that the class rejects, or that only changes the transient state of a node, is a stutter: the
-  abstract state does not change. A restart of a node is a chain of up to three silent transitions:
-  it catches up the abstract node, which does not follow what the worker of a node that is not
-  master-eligible writes to disk, with what is on its disk (\<open>simulate_restart_node\<close>).
+  that the class rejects, or that only changes the transient state of a node or the set of disk states that
+  a node that is not master-eligible might recover, is a stutter: the abstract state does not change. Only
+  a call that changes the state needs the caller contract. A restart of a node chooses one of the disk
+  states that the node might recover (\<open>Java_Restart node role chosen_disk\<close>; a choice that is not one of them
+  changes nothing). A restart into a role that is not master-eligible stutters. A restart into a
+  master-eligible role is a chain of silent transitions that catches up the abstract node with the chosen disk
+  state (\<open>simulate_restart_node\<close>). The abstract state is not updated when a node that is not master-eligible
+  writes: a later restart catches up with any state that it might have recovered. Allowing a commit to
+  add to the recoverable states is a safety overapproximation, and the link between this model and the
+  Java remains a transcription by hand.
 \<close>
 
 context simulation
@@ -164,9 +170,9 @@ next
     using contract by simp
   then show ?thesis using simulate_handle_commit[OF contract_for_case] Java_Handle_Commit by (auto simp: abstract_moves_def)
 next
-  case (Java_Restart node new_role)
+  case (Java_Restart node new_role chosen_disk)
   then have contract_for_case:
-    "caller_contract initial_configuration state (Java_Restart node new_role)"
+    "caller_contract initial_configuration state (Java_Restart node new_role chosen_disk)"
     using contract by simp
   then show ?thesis using simulate_restart_node[OF contract_for_case] Java_Restart by (auto simp: abstract_moves_def)
 next
@@ -175,7 +181,7 @@ next
   proof (rule exI[of _ abstract_state])
     have "linked initial_configuration (java_call state (Java_Decommission node)) abstract_state"
       using link unfolding linked_def Java_Decommission
-      by (auto simp: java_decommissioned_def java_memory_def java_disk_def split: if_splits)
+      by (auto simp: java_decommissioned_def java_memory_def java_disks_def split: if_splits)
     then show "abstract_moves initial_configuration abstract_state abstract_state
                \<and> linked initial_configuration (java_call state action) abstract_state
                \<and> ((\<forall>leader new_term version new_value new_config previous_config.
@@ -189,24 +195,6 @@ next
                      java_call state action = state) \<longrightarrow> publications_sent abstract_state = publications_sent abstract_state)"
       using Java_Decommission by (simp add: abstract_moves_def)
   qed
-next
-  case (Java_Claim_Persist node)
-  then have contract_for_case:
-    "caller_contract initial_configuration state (Java_Claim_Persist node)"
-    using contract by simp
-  then show ?thesis using simulate_claim_persist[OF contract_for_case] Java_Claim_Persist by (auto simp: abstract_moves_def)
-next
-  case (Java_Persist_Term node)
-  then have contract_for_case:
-    "caller_contract initial_configuration state (Java_Persist_Term node)"
-    using contract by simp
-  then show ?thesis using simulate_persist_term[OF contract_for_case] Java_Persist_Term by (auto simp: abstract_moves_def)
-next
-  case (Java_Persist_State node)
-  then have contract_for_case:
-    "caller_contract initial_configuration state (Java_Persist_State node)"
-    using contract by simp
-  then show ?thesis using simulate_persist_state[OF contract_for_case] Java_Persist_State by (auto simp: abstract_moves_def)
 qed
 
 end

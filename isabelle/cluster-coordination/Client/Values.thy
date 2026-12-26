@@ -11,11 +11,11 @@ text \<open>
   value of a message it was sent, so no call makes a node accept a value that nobody published.
 
   There is one exception, which is a placeholder: a coordinating-only node replaces its disk, once, with a state
-  that has an empty value and the stale configuration (\<open>replaced_disk\<close>). A node that is later restarted from
-  that disk, with another role, holds the placeholder value together with the stale configuration. The pairs that a
-  node holds are therefore published, or they are the placeholder with the stale configuration; and the claim of
-  a persistence worker, which does not know its configuration, is published or the initial value, because the
-  worker writes the stale configuration with it.
+  that has an empty value and the stale configuration (\<open>replaced_disk\<close>), and a node that is not master-eligible
+  and holds data reads only the term and the position of its disk back, with the empty value and the stale
+  configuration. A node that is later restarted from such a disk, or that holds such a skeleton, has the placeholder
+  value together with the stale configuration. The pairs that a node holds, in memory and in every state that it might
+  recover, are therefore published, or they are the placeholder with the stale configuration.
 \<close>
 
 definition published_pair :: "message set \<Rightarrow> position \<Rightarrow> cluster_state \<Rightarrow> bool" where
@@ -29,9 +29,13 @@ definition held_pair :: "message set \<Rightarrow> position \<Rightarrow> cluste
     published_pair messages position value
     \<or> (value = initial_value \<and> accepted_config = stale_config)"
 
-definition claim_pair :: "message set \<Rightarrow> position \<Rightarrow> cluster_state \<Rightarrow> bool" where
-  "claim_pair messages position value \<longleftrightarrow> published_pair messages position value
-                                        \<or> value = initial_value"
+definition held_disk :: "message set \<Rightarrow> node_disk_state \<Rightarrow> bool" where
+  "held_disk messages node_disk_state \<longleftrightarrow>
+    held_pair
+        messages
+        (disk_position node_disk_state)
+        (disk_value node_disk_state)
+        (disk_accepted_configuration node_disk_state)"
 
 definition values_published :: "java_state \<Rightarrow> bool" where
   "values_published state \<longleftrightarrow>
@@ -40,13 +44,7 @@ definition values_published :: "java_state \<Rightarrow> bool" where
                                           (last_accepted_position (java_memory state node))
                                           (last_accepted_value (java_memory state node))
                                           (last_accepted_configuration (java_memory state node))
-                                      \<and> held_pair
-                                            (java_messages state)
-                                            (disk_position (java_disk state node))
-                                            (disk_value (java_disk state node))
-                                            (disk_accepted_configuration (java_disk state node))
-                                      \<and> (\<forall>position value. claimed_state (java_memory state node) = Some (position, value) \<longrightarrow>
-                                            claim_pair (java_messages state) position value))"
+                                      \<and> (\<forall>disk \<in> java_disks state node. held_disk (java_messages state) disk))"
 
 lemma published_pair_mono:
   assumes "published_pair messages position value"
@@ -60,17 +58,11 @@ lemma held_pair_mono:
   shows "held_pair more_messages position value accepted_config"
   using assms published_pair_mono unfolding held_pair_def by blast
 
-lemma claim_pair_mono:
-  assumes "claim_pair messages position value"
+lemma held_disk_mono:
+  assumes "held_disk messages node_disk_state"
   assumes "messages \<subseteq> more_messages"
-  shows "claim_pair more_messages position value"
-  using assms published_pair_mono unfolding claim_pair_def by blast
-
-lemma held_pair_claim: "held_pair messages position value accepted_config \<Longrightarrow> claim_pair
-                                                                                messages
-                                                                                position
-                                                                                value"
-  unfolding held_pair_def claim_pair_def by blast
+  shows "held_disk more_messages node_disk_state"
+  using assms held_pair_mono unfolding held_disk_def by blast
 
 lemma held_pair_published: "held_pair messages position value accepted_config \<Longrightarrow> accepted_config \<noteq> stale_config \<Longrightarrow>
     published_pair messages position value"
@@ -83,7 +75,6 @@ lemma java_put_values:
                                               (last_accepted_position new_memory)
                                               (last_accepted_value new_memory)
                                               (last_accepted_configuration new_memory)"
-  assumes claims: "claimed_state new_memory = claimed_state (java_memory state node)"
   shows "values_published (java_put state node condition new_memory new_messages)"
 proof (cases "java_started state node \<and> condition")
   case False
@@ -98,80 +89,41 @@ next
   proof (intro allI impI)
     fix other
     assume other_started: "java_started (java_put state node condition new_memory new_messages) other"
-    have started_other: "java_started state other"
-      using other_started started True by (cases "other = node") (auto simp: java_put_def)
-    from ok started_other have old: "held_pair
-                                         (java_messages state)
-                                         (last_accepted_position (java_memory state other))
-                                         (last_accepted_value (java_memory state other))
-                                         (last_accepted_configuration (java_memory state other))
-                                     \<and> held_pair
-                                           (java_messages state)
-                                           (disk_position (java_disk state other))
-                                           (disk_value (java_disk state other))
-                                           (disk_accepted_configuration (java_disk state other))
-                                     \<and> (\<forall>position value. claimed_state (java_memory state other) = Some (position, value) \<longrightarrow>
-                                           claim_pair (java_messages state) position value)"
-      unfolding values_published_def by blast
-    have old_claims: "\<forall>position value. claimed_state (java_memory state other) = Some (position, value) \<longrightarrow>
-        claim_pair (java_messages state \<union> new_messages) position value"
-      using old by (blast intro: claim_pair_mono[OF _ mono])
-    have disk_new: "held_pair
-                        (java_messages state \<union> new_messages)
-                        (disk_position (disk_of new_memory))
-                        (disk_value (disk_of new_memory))
-                        (disk_accepted_configuration (disk_of new_memory))"
-      using new started by (simp add: disk_of_def)
+    then have started_other: "java_started state other" by (simp add: java_put_fields)
+    from ok started_other have old_memory: "held_pair
+        (java_messages state)
+        (last_accepted_position (java_memory state other))
+        (last_accepted_value (java_memory state other))
+        (last_accepted_configuration (java_memory state other))"
+      and old_disks: "\<forall>disk \<in> java_disks state other. held_disk (java_messages state) disk"
+      unfolding values_published_def by blast+
+    have disk_new: "held_disk (java_messages state \<union> new_messages) (disk_of new_memory)"
+      using new started by (simp add: disk_of_def held_disk_def)
     show "held_pair
               (java_messages (java_put state node condition new_memory new_messages))
-              (last_accepted_position (java_memory (java_put
-                                                        state
-                                                        node
-                                                        condition
-                                                        new_memory
-                                                        new_messages) other))
-              (last_accepted_value (java_memory (java_put
-                                                     state
-                                                     node
-                                                     condition
-                                                     new_memory
-                                                     new_messages) other))
-              (last_accepted_configuration (java_memory (java_put
-                                                             state
-                                                             node
-                                                             condition
-                                                             new_memory
-                                                             new_messages) other))
-          \<and> held_pair
-                (java_messages (java_put state node condition new_memory new_messages))
-                (disk_position (java_disk (java_put state node condition new_memory new_messages) other))
-                (disk_value (java_disk (java_put state node condition new_memory new_messages) other))
-                (disk_accepted_configuration (java_disk (java_put
-                                                             state
-                                                             node
-                                                             condition
-                                                             new_memory
-                                                             new_messages) other))
-          \<and> (\<forall>position value. claimed_state (java_memory (java_put
-                                                              state
-                                                              node
-                                                              condition
-                                                              new_memory
-                                                              new_messages) other)
-                              =
-                               Some (position, value) \<longrightarrow>
-                claim_pair
-                    (java_messages (java_put state node condition new_memory new_messages))
-                    position
-                    value)"
-      using True old new started disk_new claims old_claims held_pair_mono[OF _ mono]
-      by (cases "other = node") (auto simp: java_put_def)
+              (last_accepted_position (java_memory (java_put state node condition new_memory new_messages) other))
+              (last_accepted_value (java_memory (java_put state node condition new_memory new_messages) other))
+              (last_accepted_configuration (java_memory (java_put state node condition new_memory new_messages) other))
+          \<and> (\<forall>disk \<in> java_disks (java_put state node condition new_memory new_messages) other.
+                held_disk (java_messages (java_put state node condition new_memory new_messages)) disk)"
+    proof (cases "other = node")
+      case other: True
+      show ?thesis
+        using True started old_disks disk_new new
+        by (auto simp: java_put_fields other held_disk_mono[OF _ mono])
+    next
+      case other: False
+      show ?thesis
+        using True started old_disks old_memory
+        by (auto simp: java_put_fields other held_pair_mono[OF _ mono] held_disk_mono[OF _ mono])
+    qed
   qed
 qed
 
 text \<open>
-  Starting a node with a disk and an in-memory state whose pairs are published, and whose claim is, keeps the
-  values published.
+  Starting a node with the states that it might recover and an in-memory state whose pairs are published, or
+  placeholders, keeps the values published. A write of the states that a node might recover through
+  \<open>java_persist\<close> has the same effect.
 \<close>
 
 lemma values_published_set:
@@ -181,43 +133,28 @@ lemma values_published_set:
                      (last_accepted_position memory)
                      (last_accepted_value memory)
                      (last_accepted_configuration memory)"
-    and disk: "held_pair
-                   (java_messages state)
-                   (disk_position disk)
-                   (disk_value disk)
-                   (disk_accepted_configuration disk)"
-    and claims: "\<forall>position value. claimed_state memory = Some (position, value) \<longrightarrow>
-      claim_pair (java_messages state) position value"
-  shows "values_published (java_set state node disk memory)"
+    and disks: "\<forall>disk \<in> disks. held_disk (java_messages state) disk"
+  shows "values_published (java_set state node disks memory)"
   unfolding values_published_def
 proof (intro allI impI)
   fix other
-  assume started: "java_started (java_set state node disk memory) other"
+  assume started: "java_started (java_set state node disks memory) other"
   show "held_pair
-            (java_messages (java_set state node disk memory))
-            (last_accepted_position (java_memory (java_set state node disk memory) other))
-            (last_accepted_value (java_memory (java_set state node disk memory) other))
-            (last_accepted_configuration (java_memory (java_set state node disk memory) other))
-        \<and> held_pair
-              (java_messages (java_set state node disk memory))
-              (disk_position (java_disk (java_set state node disk memory) other))
-              (disk_value (java_disk (java_set state node disk memory) other))
-              (disk_accepted_configuration (java_disk (java_set state node disk memory) other))
-        \<and> (\<forall>position value. claimed_state (java_memory (java_set state node disk memory) other) = Some (position, value) \<longrightarrow>
-              claim_pair (java_messages (java_set state node disk memory)) position value)"
+            (java_messages (java_set state node disks memory))
+            (last_accepted_position (java_memory (java_set state node disks memory) other))
+            (last_accepted_value (java_memory (java_set state node disks memory) other))
+            (last_accepted_configuration (java_memory (java_set state node disks memory) other))
+        \<and> (\<forall>disk \<in> java_disks (java_set state node disks memory) other.
+              held_disk (java_messages (java_set state node disks memory)) disk)"
   proof (cases "other = node")
     case True
-    then show ?thesis using memory disk claims by simp
+    then show ?thesis using memory disks by simp
   next
     case False
     with started have "java_started state other" by simp
     then show ?thesis using ok False unfolding values_published_def by simp
   qed
 qed
-
-text \<open>
-  A write of the disk through \<open>java_persist\<close>, which has the same effect.
-\<close>
 
 lemma java_persist_values:
   assumes ok: "values_published state"
@@ -226,36 +163,18 @@ lemma java_persist_values:
                                                (last_accepted_position new_memory)
                                                (last_accepted_value new_memory)
                                                (last_accepted_configuration new_memory)"
-    and disk: "held_pair
-                   (java_messages state)
-                   (disk_position new_disk)
-                   (disk_value new_disk)
-                   (disk_accepted_configuration new_disk)"
-    and claims: "claimed_state new_memory = claimed_state (java_memory state node)"
-  shows "values_published (java_persist state node condition new_memory new_disk)"
+    and disks: "\<forall>disk \<in> new_disks. held_disk (java_messages state) disk"
+  shows "values_published (java_persist state node condition new_memory new_disks)"
 proof (cases "java_started state node \<and> condition")
   case True
-  then have started: "java_started state node" by simp
-  have "\<forall>position value. claimed_state new_memory = Some (position, value) \<longrightarrow>
-      claim_pair (java_messages state) position value"
-    using ok started claims unfolding values_published_def by metis
   then show ?thesis
-    unfolding java_persist_def using True values_published_set[OF ok memory[OF started] disk] by simp
+    unfolding java_persist_def using True values_published_set[OF ok memory disks] by simp
 next
   case False
-  then have "java_persist state node condition new_memory new_disk = state"
+  then have "java_persist state node condition new_memory new_disks = state"
     unfolding java_persist_def by (rule if_not_P)
   then show ?thesis using ok by simp
 qed
-
-lemma queue_accepted[simp]:
-  "last_accepted_position (queue_term node_memory_state) = last_accepted_position node_memory_state"
-  "last_accepted_value (queue_term node_memory_state) = last_accepted_value node_memory_state"
-  "last_accepted_position (queue_state node_memory_state) = last_accepted_position node_memory_state"
-  "last_accepted_value (queue_state node_memory_state) = last_accepted_value node_memory_state"
-  "last_accepted_configuration (queue_term node_memory_state) = last_accepted_configuration node_memory_state"
-  "last_accepted_configuration (queue_state node_memory_state) = last_accepted_configuration node_memory_state"
-  by (simp_all add: queue_term_def queue_state_def)
 
 lemma values_published_initial: "values_published java_initial"
   by (simp add: values_published_def java_started_def java_initial_def)
@@ -277,12 +196,7 @@ next
                                                   (java_messages state)
                                                   (last_accepted_position (java_memory state node))
                                                   (last_accepted_value (java_memory state node))
-                                                  (last_accepted_configuration (java_memory state node))
-                                              \<and> held_pair
-                                                    (java_messages state)
-                                                    (disk_position (java_disk state node))
-                                                    (disk_value (java_disk state node))
-                                                    (disk_accepted_configuration (java_disk state node))"
+                                                  (last_accepted_configuration (java_memory state node))"
     using ok unfolding values_published_def by blast
   show ?thesis
   proof (cases action)
@@ -294,15 +208,15 @@ next
   next
     case (Java_Handle_Start_Join voter candidate new_term)
     show ?thesis unfolding Java_Handle_Start_Join java_call.simps Let_def
-      by (rule java_put_values[OF ok]; ((simp, rule held_pair_mono[OF old[THEN conjunct1]], blast+) | simp))
+      by (rule java_put_values[OF ok]; ((simp, rule held_pair_mono[OF old], blast+) | simp))
   next
     case (Java_Handle_Join voter voter_role candidate join_term voter_position)
     show ?thesis unfolding Java_Handle_Join java_call.simps Let_def
-      by (rule java_put_values[OF ok]; ((simp, rule held_pair_mono[OF old[THEN conjunct1]], blast+) | simp))
+      by (rule java_put_values[OF ok]; ((simp, rule held_pair_mono[OF old], blast+) | simp))
   next
     case (Java_Handle_Client_Value leader new_term version new_value new_config previous_config)
     show ?thesis unfolding Java_Handle_Client_Value java_call.simps Let_def
-      by (rule java_put_values[OF ok]; ((simp, rule held_pair_mono[OF old[THEN conjunct1]], blast+) | simp))
+      by (rule java_put_values[OF ok]; ((simp, rule held_pair_mono[OF old], blast+) | simp))
   next
     case (Java_Handle_Publish_Request node request new_value)
     with contract obtain sender where message: "Publish_Msg
@@ -315,172 +229,124 @@ next
   next
     case (Java_Handle_Publish_Response voter voter_role leader position)
     show ?thesis unfolding Java_Handle_Publish_Response java_call.simps Let_def
-      by (rule java_put_values[OF ok]; ((simp split del: if_split, rule held_pair_mono[OF old[THEN conjunct1]], (rule Un_upper1 | assumption)+) | simp))
+      by (rule java_put_values[OF ok]; ((simp split del: if_split, rule held_pair_mono[OF old], (rule Un_upper1 | assumption)+) | simp))
   next
     case (Java_Handle_Commit node leader position)
     let ?memory = "java_memory state node"
-    let ?new = "queue_state (?memory\<lparr>last_committed_configuration := last_accepted_configuration ?memory\<rparr>)"
-    have put: "\<And>condition. values_published (java_put state node condition ?new {})"
-      by (rule java_put_values[OF ok]; ((simp, rule held_pair_mono[OF old[THEN conjunct1]], blast+) | simp))
-    have persist: "\<And>condition t p. values_published
-        (java_persist state node condition (?new\<lparr>startup_persisted := None\<rparr>) (replaced_disk t p))"
-      by (rule java_persist_values[OF ok])
-         (use old[THEN conjunct1] in \<open>auto simp: held_pair_def replaced_disk_def\<close>)
+    let ?committed = "?memory\<lparr>last_committed_configuration := last_accepted_configuration ?memory\<rparr>"
+    have same_pair: "\<And>(mm :: node_memory_state). last_accepted_position mm = last_accepted_position ?memory \<Longrightarrow>
+        last_accepted_value mm = last_accepted_value ?memory \<Longrightarrow>
+        last_accepted_configuration mm = last_accepted_configuration ?memory \<Longrightarrow>
+        java_started state node \<Longrightarrow> held_pair
+            (java_messages state)
+            (last_accepted_position mm)
+            (last_accepted_value mm)
+            (last_accepted_configuration mm)"
+    proof -
+      fix mm :: node_memory_state
+      assume "last_accepted_position mm = last_accepted_position ?memory"
+        "last_accepted_value mm = last_accepted_value ?memory"
+        "last_accepted_configuration mm = last_accepted_configuration ?memory"
+        "java_started state node"
+      then show "held_pair
+          (java_messages state)
+          (last_accepted_position mm)
+          (last_accepted_value mm)
+          (last_accepted_configuration mm)"
+        using old[of node] by simp
+    qed
+    have data_disk: "java_started state node \<Longrightarrow> held_disk (java_messages state) (data_commit_disk ?memory)"
+      using old[of node] unfolding held_disk_def held_pair_def by (auto simp: data_commit_disk_def)
+    have replaced: "\<And>t p. held_disk (java_messages state) (replaced_disk t p)"
+      by (simp add: held_disk_def held_pair_def replaced_disk_def)
+    have put: "\<And>condition (mm :: node_memory_state). last_accepted_position mm = last_accepted_position ?memory \<Longrightarrow>
+        last_accepted_value mm = last_accepted_value ?memory \<Longrightarrow>
+        last_accepted_configuration mm = last_accepted_configuration ?memory \<Longrightarrow>
+        values_published (java_put state node condition mm {})"
+    proof -
+      fix condition and mm :: node_memory_state
+      assume eqs: "last_accepted_position mm = last_accepted_position ?memory"
+        "last_accepted_value mm = last_accepted_value ?memory"
+        "last_accepted_configuration mm = last_accepted_configuration ?memory"
+      have "java_started state node \<Longrightarrow> held_pair
+          (java_messages state \<union> {})
+          (last_accepted_position mm)
+          (last_accepted_value mm)
+          (last_accepted_configuration mm)"
+        using same_pair[OF eqs(1) eqs(2) eqs(3)] by simp
+      then show "values_published (java_put state node condition mm {})"
+        by (rule java_put_values[OF ok])
+    qed
+    have persist: "\<And>condition (mm :: node_memory_state) new_disks. last_accepted_position mm = last_accepted_position ?memory \<Longrightarrow>
+        last_accepted_value mm = last_accepted_value ?memory \<Longrightarrow>
+        last_accepted_configuration mm = last_accepted_configuration ?memory \<Longrightarrow>
+        (java_started state node \<Longrightarrow> \<forall>disk \<in> new_disks. held_disk (java_messages state) disk) \<Longrightarrow>
+        values_published (java_persist state node condition mm new_disks)"
+    proof -
+      fix condition and mm :: node_memory_state and new_disks
+      assume eqs: "last_accepted_position mm = last_accepted_position ?memory"
+        "last_accepted_value mm = last_accepted_value ?memory"
+        "last_accepted_configuration mm = last_accepted_configuration ?memory"
+        and disks: "java_started state node \<Longrightarrow> \<forall>disk \<in> new_disks. held_disk (java_messages state) disk"
+      show "values_published (java_persist state node condition mm new_disks)"
+      proof (cases "java_started state node")
+        case True
+        show ?thesis
+          by (rule java_persist_values[OF ok same_pair[OF eqs(1) eqs(2) eqs(3)] disks[OF True]])
+      next
+        case False
+        then have "java_persist state node condition mm new_disks = state" by (simp add: java_persist_def)
+        then show ?thesis using ok by simp
+      qed
+    qed
+    have old_disks: "java_started state node \<Longrightarrow> \<forall>disk \<in> java_disks state node. held_disk (java_messages state) disk"
+      using ok unfolding values_published_def by blast
     show ?thesis
-    proof (cases "startup_persisted ?memory")
-      case None
-      then show ?thesis unfolding Java_Handle_Commit java_call.simps Let_def using put by simp
+    proof (cases "node_role ?memory")
+      case Master_Eligible
+      then show ?thesis
+        unfolding Java_Handle_Commit java_call.simps Let_def
+        by (simp add: put)
     next
-      case (Some tp)
-      then obtain t p where "startup_persisted ?memory = Some (t, p)" by (cases tp) simp
-      then show ?thesis unfolding Java_Handle_Commit java_call.simps Let_def using put persist by (simp split: if_splits)
+      case Data_Only
+      then show ?thesis
+        unfolding Java_Handle_Commit java_call.simps Let_def
+        by (simp add: persist data_disk old_disks)
+    next
+      case Coordinating_Only
+      then show ?thesis
+        unfolding Java_Handle_Commit java_call.simps Let_def
+        by (cases "startup_persisted ?memory") (simp_all add: put persist replaced split: prod.splits)
     qed
   next
-    case (Java_Restart node new_role)
+    case (Java_Restart node new_role chosen_disk)
     show ?thesis
-    proof (cases "java_decommissioned state node")
+    proof (cases "java_decommissioned state node \<or> chosen_disk \<notin> restart_choices state node")
       case True
       then show ?thesis using ok by (simp add: Java_Restart)
     next
-      case alive: False
-      let ?old_disk = "if java_started state node then java_disk state node else empty_disk"
-      have old_pair: "held_pair
-                          (java_messages state)
-                          (disk_position ?old_disk)
-                          (disk_value ?old_disk)
-                          (disk_accepted_configuration ?old_disk)"
-        using old by (cases "java_started state node") (auto simp: empty_disk_def held_pair_def published_pair_def)
-      have eq: "java_call state action = java_set state node ?old_disk
-          ((memory_of_disk new_role ?old_disk)\<lparr>ephemeral_id := Suc (ephemeral_id (java_memory state node))\<rparr>)"
-        using alive by (simp add: Java_Restart Let_def)
-      show ?thesis unfolding eq
-        by (rule values_published_set[OF ok _ old_pair])
-           (use old_pair in \<open>simp_all add: memory_of_disk_def\<close>)
+      case valid: False
+      then have alive: "\<not> java_decommissioned state node" and chosen: "chosen_disk \<in> restart_choices state node"
+        by simp_all
+      have choices: "\<forall>disk \<in> restart_choices state node. held_disk (java_messages state) disk"
+        using ok by (cases "java_started state node") (auto simp: values_published_def held_disk_def empty_disk_def held_pair_def published_pair_def)
+      with chosen have chosen_pair: "held_disk (java_messages state) chosen_disk" by blast
+      have disks: "\<forall>disk \<in> restart_disks state node new_role chosen_disk. held_disk (java_messages state) disk"
+        using choices chosen_pair by (cases "new_role = Master_Eligible") simp_all
+      have memory: "held_pair
+          (java_messages state)
+          (last_accepted_position (startup_memory new_role chosen_disk))
+          (last_accepted_value (startup_memory new_role chosen_disk))
+          (last_accepted_configuration (startup_memory new_role chosen_disk))"
+        using chosen_pair
+        by (cases "new_role = Data_Only") (simp_all add: held_disk_def held_pair_def startup_memory_def)
+      show ?thesis unfolding Java_Restart restart_valid[OF alive chosen]
+        by (rule values_published_set[OF ok _ disks]) (use memory in simp)
     qed
   next
     case (Java_Decommission node)
     show ?thesis unfolding Java_Decommission java_call.simps
-      using ok by (auto simp: values_published_def java_started_def java_memory_def java_disk_def split: if_splits)
-  next
-    case (Java_Claim_Persist node)
-    show ?thesis
-    proof (cases "java_started state node
-                  \<and> node_role (java_memory state node) = Data_Only
-                  \<and> claimed_term (java_memory state node) = None
-                  \<and> claimed_state (java_memory state node) = None
-                  \<and> (term_queued (java_memory state node) \<or> state_queued (java_memory state node))")
-      case False
-      have "java_call state action = state"
-        unfolding Java_Claim_Persist java_call.simps Let_def java_put_def by (rule if_not_P[OF False])
-      then show ?thesis using ok by simp
-    next
-      case True
-      then have started: "java_started state node" and data: "node_role (java_memory state node) = Data_Only" by simp_all
-      from old[OF started] have memory_pair: "held_pair
-                                                  (java_messages state)
-                                                  (last_accepted_position (java_memory state node))
-                                                  (last_accepted_value (java_memory state node))
-                                                  (last_accepted_configuration (java_memory state node))"
-        and disk_pair: "held_pair
-                            (java_messages state)
-                            (disk_position (java_disk state node))
-                            (disk_value (java_disk state node))
-                            (disk_accepted_configuration (java_disk state node))"
-        by blast+
-      have claim_pair: "claim_pair
-                            (java_messages state)
-                            (last_accepted_position (java_memory state node))
-                            (last_accepted_value (java_memory state node))"
-        by (rule held_pair_claim[OF memory_pair])
-      have eq: "java_call state action = java_set
-                                             state
-                                             node
-                                             (java_disk state node)
-                                             ((java_memory state node)\<lparr>
-                                               term_queued   := False,
-                                               state_queued  := False,
-                                               claimed_term  := (if term_queued (java_memory state node) then Some (current_term (java_memory state node)) else None),
-                                               claimed_state := (if state_queued (java_memory state node)
-                                                                 then Some (last_accepted_position (java_memory state node), last_accepted_value (java_memory state node))
-                                                                 else None)
-                                             \<rparr>)"
-        using True data unfolding Java_Claim_Persist java_call.simps Let_def java_put_def by simp
-      show ?thesis unfolding eq
-        by (rule values_published_set[OF ok _ disk_pair]) (use memory_pair claim_pair in simp_all)
-    qed
-  next
-    case (Java_Persist_Term node)
-    show ?thesis
-    proof (cases "java_started state node
-                  \<and> node_role (java_memory state node) = Data_Only
-                  \<and> claimed_term (java_memory state node) \<noteq> None")
-      case False
-      have "java_call state action = state"
-        unfolding Java_Persist_Term java_call.simps Let_def java_persist_def by (rule if_not_P[OF False])
-      then show ?thesis using ok by simp
-    next
-      case True
-      then have started: "java_started state node" by simp
-      from ok started have pairs: "held_pair
-                                       (java_messages state)
-                                       (last_accepted_position (java_memory state node))
-                                       (last_accepted_value (java_memory state node))
-                                       (last_accepted_configuration (java_memory state node))"
-        "held_pair
-             (java_messages state)
-             (disk_position (java_disk state node))
-             (disk_value (java_disk state node))
-             (disk_accepted_configuration (java_disk state node))"
-        "\<forall>position value. claimed_state (java_memory state node) = Some (position, value) \<longrightarrow>
-            claim_pair (java_messages state) position value"
-        unfolding values_published_def by blast+
-      have eq: "java_call state action = java_set
-                                             state
-                                             node
-                                             ((java_disk state node)\<lparr>disk_term := the (claimed_term (java_memory state node))\<rparr>)
-                                             ((java_memory state node)\<lparr>claimed_term := None\<rparr>)"
-        using True unfolding Java_Persist_Term java_call.simps Let_def java_persist_def by simp
-      show ?thesis unfolding eq
-        by (rule values_published_set[OF ok _ _ _]) (use pairs in simp_all)
-    qed
-  next
-    case (Java_Persist_State node)
-    show ?thesis
-    proof (cases "java_started state node
-                  \<and> node_role (java_memory state node) = Data_Only
-                  \<and> claimed_term (java_memory state node) = None
-                  \<and> claimed_state (java_memory state node) \<noteq> None")
-      case False
-      have "java_call state action = state"
-        unfolding Java_Persist_State java_call.simps Let_def java_persist_def by (rule if_not_P[OF False])
-      then show ?thesis using ok by simp
-    next
-      case True
-      then have started: "java_started state node" by simp
-      from True obtain claimed_position claimed_value where claimed: "claimed_state (java_memory state node) = Some (claimed_position, claimed_value)"
-        by auto
-      from ok started have pairs: "held_pair
-                                       (java_messages state)
-                                       (last_accepted_position (java_memory state node))
-                                       (last_accepted_value (java_memory state node))
-                                       (last_accepted_configuration (java_memory state node))"
-        "\<forall>position value. claimed_state (java_memory state node) = Some (position, value) \<longrightarrow>
-            claim_pair (java_messages state) position value"
-        unfolding values_published_def by blast+
-      have eq: "java_call state action = java_set
-                                             state
-                                             node
-                                             ((java_disk state node)\<lparr>
-                                               disk_position                := claimed_position,
-                                               disk_value                   := claimed_value,
-                                               disk_accepted_configuration  := stale_config,
-                                               disk_committed_configuration := stale_config
-                                             \<rparr>)
-                                             ((java_memory state node)\<lparr>claimed_state := None\<rparr>)"
-        using True claimed unfolding Java_Persist_State java_call.simps Let_def java_persist_def by simp
-      show ?thesis unfolding eq
-        by (rule values_published_set[OF ok]) (use pairs claimed in \<open>simp_all add: held_pair_def claim_pair_def\<close>)
-    qed
+      using ok by (auto simp: values_published_def java_started_def java_memory_def java_disks_def split: if_splits)
   qed
 qed
 
@@ -495,7 +361,7 @@ text \<open>
 \<close>
 
 lemma call_messages_mono: "java_messages state \<subseteq> java_messages (java_call state action)"
-  by (cases action) (auto simp: java_put_def java_persist_def Let_def split: if_splits option.splits prod.splits)
+  by (cases action) (auto simp: java_put_def java_persist_def Let_def split: if_splits option.splits prod.splits role.splits)
 
 lemma call_no_publish_messages:
   assumes not_publish: "\<And>leader new_term version new_value new_config previous_config.
@@ -508,7 +374,7 @@ proof (cases action)
   case (Java_Handle_Client_Value leader new_term version new_value new_config previous_config)
   with not_publish have "java_call state action = state" by blast
   with sent show ?thesis by simp
-qed (auto simp: java_put_def java_persist_def Let_def split: if_splits option.splits prod.splits)
+qed (auto simp: java_put_def java_persist_def Let_def split: if_splits option.splits prod.splits role.splits)
 
 text \<open>
   A call to \<open>handleClientValue\<close> that changes the state sends publish requests for one request and value, and nothing
