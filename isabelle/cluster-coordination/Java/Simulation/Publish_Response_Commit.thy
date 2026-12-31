@@ -3,6 +3,11 @@ theory Publish_Response_Commit
 begin
 
 
+lemma java_persist_accepted:
+  "java_started state node \<Longrightarrow> condition \<Longrightarrow>
+    java_persist state node condition new_memory new_disks = java_set state node new_disks new_memory"
+  by (simp add: java_persist_def)
+
 context simulation
 begin
 
@@ -76,7 +81,8 @@ proof -
                                                                                                           payload
                                                                                                          \<in> java_messages state
                                                                                                       \<and> publication_position request = position} else {}"
-    let ?new_state = "(java_set state leader (disk_of ?new_leader_state) (?new_leader_state))\<lparr>java_messages := java_messages state \<union> ?new_messages\<rparr>"
+    let ?new_state = "(java_set state leader {disk_of ?new_leader_state} ?new_leader_state)\<lparr>java_messages := java_messages state \<union> ?new_messages\<rparr>"
+    have ephemeral: "ephemeral_id ?new_leader_state = ephemeral_id ?leader_state" by simp
     have jc: "java_call state (Java_Handle_Publish_Response voter voter_role leader position) = ?new_state"
       using True master' leader_started by (simp add: Let_def java_put_def)
     have active: "abstract_model.active_leader abstract_state leader"
@@ -102,7 +108,7 @@ proof -
       have nl': "node_link initial_configuration abstract_state leader ?new_leader_state" using nl master by simp
       have "linked initial_configuration ?new_state abstract_state"
         by (rule master_node_update[OF grows_refl master' master nl' _ local_replies])
-           (use linkedD(4)[OF link] False no_new_messages in \<open>auto simp: node_frame_def\<close>)
+           (use linkedD(4)[OF link] False no_new_messages ephemeral in \<open>auto simp: node_frame_def\<close>)
       with jc show ?thesis by (intro exI[of _ abstract_state]) simp
     next
       case True
@@ -169,7 +175,7 @@ proof -
       qed
       have "linked initial_configuration ?new_state ?next_abstract_state"
         by (rule master_node_update[OF transition_grows[OF step] master' master nl' frame local_replies])
-           (use new unique in \<open>auto simp: master'\<close>)
+           (use new unique ephemeral in \<open>auto simp: master'\<close>)
       with jc step show ?thesis by (intro exI[of _ ?next_abstract_state]) simp
     qed
   qed
@@ -193,7 +199,7 @@ lemma simulate_handle_commit:
 proof (cases "java_started state node")
   case False
   then have "java_call state (Java_Handle_Commit node leader position) = state"
-    by (cases "startup_persisted (java_memory state node)")
+    by (cases "node_role (java_memory state node)"; cases "startup_persisted (java_memory state node)")
        (auto simp: Let_def java_put_def java_persist_def split: prod.splits)
   with link show ?thesis by (intro exI[of _ abstract_state]) simp
 next
@@ -210,15 +216,13 @@ next
                 \<and> position = last_accepted_position ?node_state")
     case False
     have "java_call state (Java_Handle_Commit node leader position) = state"
-      unfolding java_call.simps Let_def
-      by (cases "startup_persisted ?node_state")
-         (use False in \<open>auto simp: java_put_def java_persist_def split: prod.splits\<close>)
+      by (rule commit_rejected) (use False in simp)
     with link show ?thesis by (intro exI[of _ abstract_state]) simp
   next
     case True
     then have t0: "position_term position = current_term ?node_state" and position: "position = last_accepted_position ?node_state"
       by (rule conjunct1, rule conjunct2)
-    let ?new_node_state = "queue_state (?node_state\<lparr>last_committed_configuration := last_accepted_configuration ?node_state\<rparr>)"
+    let ?new_node_state = "?node_state\<lparr>last_committed_configuration := last_accepted_configuration ?node_state\<rparr>"
     show ?thesis
     proof (cases "node_role ?node_state = Master_Eligible")
       case master: True
@@ -231,14 +235,11 @@ next
               (last_published_position ?node_state) \<in> java_messages state"
         using linkedD(2)[OF link alive master] by simp
       have ydef: "?new_node_state = ?node_state\<lparr>last_committed_configuration := last_accepted_configuration ?node_state\<rparr>"
-        using master by (simp add: queue_state_def)
-      have master': "node_role ?new_node_state = Master_Eligible" using master by (simp add: ydef)
-      let ?new_state = "java_set state node (disk_of ?new_node_state) (?new_node_state)"
+        by (rule refl)
+      have master': "node_role ?new_node_state = Master_Eligible" using master by simp
+      let ?new_state = "java_set state node {disk_of ?new_node_state} ?new_node_state"
       have jc: "java_call state (Java_Handle_Commit node leader position) = ?new_state"
-        unfolding java_call.simps Let_def
-        by (cases "startup_persisted ?node_state")
-           (use master in \<open>auto simp: java_persist_def split: prod.splits\<close>,
-            subst java_put_accepted[OF started True], simp add: master master')+
+        by (subst commit_master_eq[OF master], subst java_put_accepted[OF started True]) (simp add: master')
       have msg_same: "?new_state\<lparr>java_messages := java_messages state\<rparr> = ?new_state"
         by (rule java_state.equality) simp_all
       have replies: "\<forall>supporter\<in>publish_votes ?new_node_state.
@@ -247,7 +248,7 @@ next
               Master_Eligible
               (address_of state node)
               (last_published_position ?new_node_state) \<in> java_messages state"
-        using sr by (auto simp: ydef)
+        using sr by auto
       show ?thesis
       proof (cases "election_won ?node_state
                     \<and> position_version position \<noteq> last_published_version ?node_state")
@@ -293,7 +294,7 @@ next
           proof -
             have pl: "persisted_link initial_configuration ?next_abstract_state node ?new_node_state"
               using nl[unfolded node_link_def, THEN conjunct1] nonempty cfg real
-              unfolding ydef persisted_link_def by (auto split: if_splits)
+              unfolding persisted_link_def by (auto split: if_splits)
             have act_b: "abstract_model.active_leader ?next_abstract_state node = abstract_model.active_leader abstract_state node"
               unfolding abstract_model.active_leader_def by simp
             have eff: "election_won ?node_state \<Longrightarrow> abstract_model.effective_config
@@ -306,13 +307,13 @@ next
                                                                           (current_term_of ?next_abstract_state node)
                                                                           (publications_accepted ?next_abstract_state node)
                                                                           (join_votes ?new_node_state)"
-              using node_linkD(8)[OF nl] unfolding abstract_model.fresh_votes_def by (simp add: ydef)
+              using node_linkD(8)[OF nl] unfolding abstract_model.fresh_votes_def by simp
             have iq: "election_won ?node_state \<Longrightarrow> java_is_election_quorum ?new_node_state (join_votes ?new_node_state)"
-              using node_linkD(9)[OF nl] unfolding java_is_election_quorum_def has_quorum_eq by (simp add: ydef)
+              using node_linkD(9)[OF nl] unfolding java_is_election_quorum_def has_quorum_eq by simp
             have tl: "transient_link initial_configuration ?next_abstract_state node ?new_node_state"
               using node_linkD(2)[OF nl master] node_linkD(15)[OF nl master] node_linkD(16)[OF nl master]
                 act_b eff fv iq known master
-              unfolding transient_link_def by (simp add: ydef)
+              unfolding transient_link_def by simp
             show ?thesis using pl tl unfolding node_link_def by blast
           qed
           have frame: "other_node \<noteq> node \<Longrightarrow> node_frame abstract_state ?next_abstract_state other_node" for other_node
@@ -333,7 +334,7 @@ next
           qed
           have nl': "node_link initial_configuration abstract_state node ?new_node_state" using nl not_won stale master
             unfolding node_link_defs known_tip_def java_is_election_quorum_def has_quorum_eq
-              abstract_model.fresh_votes_def abstract_model.active_leader_def ydef
+              abstract_model.fresh_votes_def abstract_model.active_leader_def
             by (auto split: if_splits)
           have "linked
                     initial_configuration
@@ -348,107 +349,100 @@ next
     next
       case other: False
       have nonmaster: "node_role ?node_state \<noteq> Master_Eligible" using other by simp
-      have fields: "node_role ?new_node_state = node_role ?node_state"
-        "current_term ?new_node_state = current_term ?node_state"
-        "last_accepted_position ?new_node_state = last_accepted_position ?node_state"
-        "startup_persisted ?new_node_state = startup_persisted ?node_state"
-        "claimed_term ?new_node_state = claimed_term ?node_state"
-        "claimed_state ?new_node_state = claimed_state ?node_state"
-        "term_queued ?new_node_state = term_queued ?node_state"
-        "election_won ?new_node_state = election_won ?node_state"
-        "join_votes ?new_node_state = join_votes ?node_state"
-        "publish_votes ?new_node_state = publish_votes ?node_state"
-        by (simp_all add: queue_state_def)
-      have gen: "\<And>new_memory new_disk. node_role new_memory \<noteq> Master_Eligible \<Longrightarrow> \<not> election_won new_memory \<Longrightarrow>
+      have guard: "position_term position = current_term ?node_state \<and> position = last_accepted_position ?node_state"
+        by (rule conjI[OF t0 position])
+      have gen: "\<And>new_memory new_disks. node_role new_memory \<noteq> Master_Eligible \<Longrightarrow> \<not> election_won new_memory \<Longrightarrow>
           join_votes new_memory = {} \<Longrightarrow> publish_votes new_memory = {} \<Longrightarrow>
-          (node_role new_memory = Data_Only \<Longrightarrow> memory_link abstract_state node new_memory) \<Longrightarrow>
-          disk_link initial_configuration abstract_state node new_memory new_disk \<Longrightarrow>
-          linked initial_configuration (java_set state node new_disk new_memory) abstract_state"
+          memory_link abstract_state node new_memory \<Longrightarrow>
+          disk_link initial_configuration abstract_state node new_memory new_disks \<Longrightarrow>
+          linked initial_configuration (java_set state node new_disks new_memory) abstract_state"
       proof -
-        fix new_memory new_disk
+        fix new_memory new_disks
         assume nm: "node_role new_memory \<noteq> Master_Eligible" and nw: "\<not> election_won new_memory"
           and jv: "join_votes new_memory = {}" and pv: "publish_votes new_memory = {}"
-          and ml: "node_role new_memory = Data_Only \<Longrightarrow> memory_link abstract_state node new_memory"
-          and dl: "disk_link initial_configuration abstract_state node new_memory new_disk"
-        show "linked initial_configuration (java_set state node new_disk new_memory) abstract_state"
+          and ml: "memory_link abstract_state node new_memory"
+          and dl: "disk_link initial_configuration abstract_state node new_memory new_disks"
+        show "linked initial_configuration (java_set state node new_disks new_memory) abstract_state"
           by (rule link_update[where node=node, OF link grows_refl])
              (use nm nw jv pv ml dl linkedD(4)[OF link] alive in \<open>auto simp: node_frame_def\<close>)
       qed
       have no_votes: "\<not> election_won ?node_state" "join_votes ?node_state = {}" "publish_votes ?node_state = {}"
         using linkedD(7)[OF link alive nonmaster] linkedD(9)[OF link alive nonmaster] linkedD(10)[OF link alive nonmaster] by simp_all
-      have old_link: "disk_link initial_configuration abstract_state node ?node_state (java_disk state node)"
+      have old_link: "disk_link initial_configuration abstract_state node ?node_state (java_disks state node)"
         by (rule linkedD(8)[OF link alive nonmaster])
-      have coord_bound: "node_role ?node_state = Coordinating_Only \<Longrightarrow>
-          position_term (last_accepted_position ?node_state) \<le> current_term ?node_state"
-        using old_link unfolding disk_link_def by simp
-      have new_ml: "node_role ?node_state = Data_Only \<Longrightarrow> memory_link abstract_state node ?new_node_state"
-        using linkedD(6)[OF link alive] unfolding memory_link_def by (simp add: fields)
+      have old_ml: "memory_link abstract_state node ?node_state"
+        by (rule linkedD(6)[OF link alive nonmaster])
+      have ml: "\<And>new_memory. current_term new_memory = current_term ?node_state \<Longrightarrow>
+          last_accepted_position new_memory = last_accepted_position ?node_state \<Longrightarrow>
+          memory_link abstract_state node new_memory"
+        using old_ml unfolding memory_link_def by simp
       show ?thesis
-      proof (cases "node_role ?node_state = Coordinating_Only
-                    \<and> (\<exists>t p. startup_persisted ?node_state = Some (t, p))")
-        case replace: True
-        then obtain t p where coord: "node_role ?node_state = Coordinating_Only"
-          and sp: "startup_persisted ?node_state = Some (t, p)" by blast
-        let ?new_memory = "?new_node_state\<lparr>startup_persisted := None\<rparr>"
-        have t0': "position_term (last_accepted_position ?node_state) = current_term ?node_state"
-          using t0 position by metis
-        have jc: "java_call state (Java_Handle_Commit node leader position)
-                  = java_set state node (replaced_disk t p) ?new_memory"
-          unfolding java_call.simps Let_def
-          using started True t0' sp coord by (simp add: java_persist_def)
-        from old_link coord sp
-        have eqs: "t = disk_term (java_disk state node)" "p = disk_position (java_disk state node)"
-          "disk_term (java_disk state node) = current_term_of abstract_state node"
-          "normalized (disk_position (java_disk state node)) = position_of_tip_of (publications_accepted abstract_state node)"
-          and bounds: "disk_term (java_disk state node) \<le> current_term ?node_state"
-            "normalized (disk_position (java_disk state node)) \<le> normalized (last_accepted_position ?node_state)"
-            "position_term (last_accepted_position ?node_state) \<le> current_term ?node_state"
-            "position_term (disk_position (java_disk state node)) \<le> disk_term (java_disk state node)"
-          unfolding disk_link_def disk_catch_up_def by (auto simp: sp coord)
-        have configs: "disk_configs_ok initial_configuration abstract_state node (replaced_disk t p)"
-          by (rule disk_configs_ok_stale) (simp_all add: replaced_disk_def)
-        have cu: "disk_catch_up initial_configuration abstract_state node (replaced_disk t p)"
-          unfolding disk_catch_up_def using configs eqs bounds by (simp add: replaced_disk_def)
-        have dl: "disk_link initial_configuration abstract_state node ?new_memory (replaced_disk t p)"
-          unfolding disk_link_def using cu eqs bounds coord by (simp add: replaced_disk_def fields)
-        have "linked
-                  initial_configuration
-                  (java_set state node (replaced_disk t p) ?new_memory)
-                  abstract_state"
-          by (rule gen) (use dl fields no_votes coord in \<open>simp_all add: fields\<close>)
-        with jc show ?thesis by (intro exI[of _ abstract_state]) simp
+      proof (cases "node_role ?node_state")
+        case Master_Eligible
+        then show ?thesis using nonmaster by simp
       next
-        case not_replace: False
-        have put: "java_put
-                       state
-                       node
-                       (position_term position = current_term ?node_state
-                        \<and> position = last_accepted_position ?node_state) ?new_node_state {}
-                   = java_set state node (java_disk state node) ?new_node_state"
-          by (subst java_put_accepted[OF started True]) (simp add: nonmaster fields)
-        have jc: "java_call state (Java_Handle_Commit node leader position)
-                  = java_set state node (java_disk state node) ?new_node_state"
+        case Data_Only
+        let ?new_memory = "?new_node_state\<lparr>first_write_pending := False\<rparr>"
+        have cu: "disk_catch_up initial_configuration abstract_state node (data_commit_disk ?node_state)"
+          by (rule data_commit_disk_catch_up[OF reach old_ml t0 position])
+        show ?thesis
+        proof (cases "first_write_pending ?node_state")
+          case True
+          have jc: "java_call state (Java_Handle_Commit node leader position)
+                    = java_set state node {data_commit_disk ?node_state} ?new_memory"
+            by (simp del: java_call.simps add: commit_data_eq[OF Data_Only] java_persist_accepted[OF started guard] True)
+          have dl: "disk_link initial_configuration abstract_state node ?new_memory {data_commit_disk ?node_state}"
+            by (rule disk_link_replace[OF cu]) (simp add: Data_Only)
+          have "linked initial_configuration (java_set state node {data_commit_disk ?node_state} ?new_memory) abstract_state"
+            by (rule gen[OF _ _ _ _ ml dl]) (use nonmaster no_votes in simp_all)
+          with jc show ?thesis by (intro exI[of _ abstract_state]) simp
+        next
+          case False
+          have jc: "java_call state (Java_Handle_Commit node leader position)
+                    = java_set state node (insert (data_commit_disk ?node_state) (java_disks state node)) ?new_memory"
+            by (simp del: java_call.simps add: commit_data_eq[OF Data_Only] java_persist_accepted[OF started guard] False)
+          have dl: "disk_link initial_configuration abstract_state node ?new_memory
+                      (insert (data_commit_disk ?node_state) (java_disks state node))"
+            by (rule disk_link_insert[OF old_link cu]) (simp_all add: Data_Only)
+          have "linked initial_configuration
+                  (java_set state node (insert (data_commit_disk ?node_state) (java_disks state node)) ?new_memory)
+                  abstract_state"
+            by (rule gen[OF _ _ _ _ ml dl]) (use nonmaster no_votes in simp_all)
+          with jc show ?thesis by (intro exI[of _ abstract_state]) simp
+        qed
+      next
+        case Coordinating_Only
+        show ?thesis
         proof (cases "startup_persisted ?node_state")
           case None
-          then show ?thesis unfolding java_call.simps Let_def using put by simp
+          have jc: "java_call state (Java_Handle_Commit node leader position)
+                    = java_set state node (java_disks state node) ?new_node_state"
+            by (simp del: java_call.simps add: commit_coordinating_eq[OF Coordinating_Only] None java_put_accepted[OF started guard] nonmaster)
+          have dl: "disk_link initial_configuration abstract_state node ?new_node_state (java_disks state node)"
+            by (rule disk_link_memory_update[OF old_link]) (simp_all add: None)
+          have "linked initial_configuration (java_set state node (java_disks state node) ?new_node_state) abstract_state"
+            by (rule gen[OF _ _ _ _ ml dl]) (use nonmaster no_votes in simp_all)
+          with jc show ?thesis by (intro exI[of _ abstract_state]) simp
         next
-          case (Some tp)
-          then obtain t p where sp: "startup_persisted ?node_state = Some (t, p)" by (cases tp) simp
-          then have c: "node_role ?node_state \<noteq> Coordinating_Only" using not_replace by blast
-          show ?thesis
-            unfolding java_call.simps Let_def using put sp c by (auto split: if_splits)
+          case (Some startup)
+          then obtain t p where sp: "startup_persisted ?node_state = Some (t, p)" by (cases startup) simp
+          let ?new_memory = "?new_node_state\<lparr>startup_persisted := None\<rparr>"
+          from old_link Coordinating_Only sp
+          have "\<exists>d\<in>java_disks state node. disk_term d = t \<and> disk_position d = p"
+            unfolding disk_link_def by simp
+          then obtain d where d: "d \<in> java_disks state node" "disk_term d = t" "disk_position d = p" by blast
+          have cu: "disk_catch_up initial_configuration abstract_state node (replaced_disk t p)"
+            using disk_catch_up_replaced[OF disk_linkD(2)[OF old_link d(1)]] d(2,3) by simp
+          have jc: "java_call state (Java_Handle_Commit node leader position)
+                    = java_set state node {replaced_disk t p} ?new_memory"
+            by (simp del: java_call.simps add: commit_coordinating_eq[OF Coordinating_Only] sp java_persist_accepted[OF started guard])
+          have dl: "disk_link initial_configuration abstract_state node ?new_memory {replaced_disk t p}"
+            by (rule disk_link_replace[OF cu]) simp
+          have "linked initial_configuration (java_set state node {replaced_disk t p} ?new_memory) abstract_state"
+            by (rule gen[OF _ _ _ _ ml dl]) (use nonmaster no_votes in simp_all)
+          with jc show ?thesis by (intro exI[of _ abstract_state]) simp
         qed
-        have dl: "disk_link initial_configuration abstract_state node ?new_node_state (java_disk state node)"
-          by (rule disk_link_memory_update[OF old_link])
-             (use fields coord_bound in \<open>simp_all add: fields\<close>)
-        have "linked
-                  initial_configuration
-                  (java_set state node (java_disk state node) ?new_node_state)
-                  abstract_state"
-          by (rule gen) (use dl fields no_votes new_ml nonmaster in \<open>simp_all add: fields\<close>)
-        with jc show ?thesis by (intro exI[of _ abstract_state]) simp
-      qed
-    qed
+      qed    qed
   qed
 qed
 

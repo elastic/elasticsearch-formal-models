@@ -77,21 +77,17 @@ text \<open>
   The in-memory state of one node: the fields of \<open>PersistedState\<close> as the node's
   \<open>CoordinationState\<close> sees them, and the transient fields of \<open>CoordinationState\<close>. Each field has
   the name of the Java field or getter that it models. The last accepted term and version form a
-  single position. A vote collection is represented by its set of node IDs. The last two fields
-  are the \<open>newCurrentTermQueued\<close> and \<open>newStateQueued\<close> flags of \<open>AsyncPersistedState\<close>, which say
-  that the term, or the accepted state, is waiting to be written to disk. They are only ever set
-  on a data node that is not master-eligible.
-
-  The fields \<open>claimed_term\<close> and \<open>claimed_state\<close> are the term and the last accepted state (position and
-  value) that the worker of \<open>AsyncPersistedState\<close> has claimed, in \<open>doRun\<close>, and has not yet written. They are
-  the local variables \<open>term\<close> and \<open>clusterState\<close> of that method, which the worker reads under the mutex, and
-  they are only ever set on a data node that is not master-eligible. The worker writes what it claimed, even if the
-  node has moved on since, and it writes the term before the state.
+  single position. A vote collection is represented by its set of node IDs.
 
   The field \<open>startup_persisted\<close> is the current term and the position of the last accepted state that a
   coordinating-only node read from its disk when it started, which is all that it needs to remember
   of it. It is \<open>None\<close> once the node has no more to write: it writes its disk once, and then never
   again (see \<open>Model\<close>). A node of any other role has \<open>None\<close>.
+
+  The field \<open>first_write_pending\<close> is \<open>True\<close> on a data node that is not master-eligible until it has
+  made its first successful commit since it started. That write is synchronous and replaces what the node
+  might recover, and later writes are asynchronous (see \<open>Model\<close>). It is bookkeeping of the incarnation, which
+  cannot be inferred from the set of disks that the node might recover. A node of any other role has \<open>False\<close>.
 
   The field \<open>ephemeral_id\<close> is the ephemeral ID of the node that this state belongs to, as a number that
   each restart increases. A publication, response or commit addressed to an earlier ephemeral ID
@@ -111,18 +107,16 @@ record node_memory_state =
   last_published_configuration :: config
   publish_votes :: "node set"
   node_role :: role
-  term_queued :: bool
-  state_queued :: bool
-  claimed_term :: "nat option"
-  claimed_state :: "(position \<times> cluster_state) option"
   startup_persisted :: "(nat \<times> position) option"
+  first_write_pending :: bool
   ephemeral_id :: nat
 
 text \<open>
-  A node that is not master-eligible but holds data persists its term and its last accepted state
-  asynchronously (\<open>GatewayMetaState.AsyncPersistedState\<close>), and replaces both voting
+  A node that is not master-eligible but holds data persists its last accepted state, together with
+  the term of the committed state that it writes, asynchronously after its first write
+  (\<open>GatewayMetaState.DataOnlyPersistedState\<close>), and replaces both voting
   configurations of the state that it writes with a marker configuration
-  (\<open>AsyncPersistedState.resetVotingConfiguration\<close>). The marker contains the single ID
+  (\<open>DataOnlyPersistedState.resetVotingConfiguration\<close>). The marker contains the single ID
   \<open>STALE_STATE_CONFIG_NODE_ID\<close>, which no real node has. A node that later restarts as
   master-eligible reads this state back. It cannot win an election with such a configuration,
   because no vote is ever cast by the marker's node. The model represents the marker as
@@ -145,52 +139,6 @@ definition disk_of :: "node_memory_state \<Rightarrow> node_disk_state" where
       disk_accepted_configuration  = last_accepted_configuration node_memory_state,
       disk_committed_configuration = last_committed_configuration node_memory_state
     \<rparr>"
-
-text \<open>
-  A data node that is not master-eligible queues the writes of its term and of its last accepted
-  state for its worker (\<open>AsyncPersistedState.setCurrentTerm\<close> and \<open>setLastAcceptedState\<close>). The
-  accepted state is queued again when a commit changes it, which is an over-approximation: the
-  state is only queued if the commit changes the metadata, and the model has no cluster UUID.
-\<close>
-
-definition queue_term :: "node_memory_state \<Rightarrow> node_memory_state" where
-  "queue_term node_memory_state =
-    (if node_role node_memory_state = Data_Only then node_memory_state\<lparr>term_queued := True\<rparr> else node_memory_state)"
-
-definition queue_state :: "node_memory_state \<Rightarrow> node_memory_state" where
-  "queue_state node_memory_state =
-    (if node_role node_memory_state = Data_Only then node_memory_state\<lparr>state_queued := True\<rparr> else node_memory_state)"
-
-text \<open>
-  Queueing a write changes only the flags.
-\<close>
-
-lemma queue_fields[simp]:
-  "node_role (queue_term node_memory_state) = node_role node_memory_state"
-  "node_role (queue_state node_memory_state) = node_role node_memory_state"
-  "startup_persisted (queue_term node_memory_state) = startup_persisted node_memory_state"
-  "ephemeral_id (queue_term node_memory_state) = ephemeral_id node_memory_state"
-  "ephemeral_id (queue_state node_memory_state) = ephemeral_id node_memory_state"
-  "claimed_term (queue_term node_memory_state) = claimed_term node_memory_state"
-  "claimed_term (queue_state node_memory_state) = claimed_term node_memory_state"
-  "claimed_state (queue_term node_memory_state) = claimed_state node_memory_state"
-  "claimed_state (queue_state node_memory_state) = claimed_state node_memory_state"
-  "term_queued (queue_term node_memory_state) = (term_queued node_memory_state
-                                                 \<or> node_role node_memory_state = Data_Only)"
-  "state_queued (queue_state node_memory_state) = (state_queued node_memory_state
-                                                   \<or> node_role node_memory_state = Data_Only)"
-  "term_queued (queue_state node_memory_state) = term_queued node_memory_state"
-  "state_queued (queue_term node_memory_state) = state_queued node_memory_state"
-  "startup_persisted (queue_state node_memory_state) = startup_persisted node_memory_state"
-  "current_term (queue_term node_memory_state) = current_term node_memory_state"
-  "current_term (queue_state node_memory_state) = current_term node_memory_state"
-  "election_won (queue_term node_memory_state) = election_won node_memory_state"
-  "election_won (queue_state node_memory_state) = election_won node_memory_state"
-  "join_votes (queue_term node_memory_state) = join_votes node_memory_state"
-  "join_votes (queue_state node_memory_state) = join_votes node_memory_state"
-  "publish_votes (queue_term node_memory_state) = publish_votes node_memory_state"
-  "publish_votes (queue_state node_memory_state) = publish_votes node_memory_state"
-  by (simp_all add: queue_term_def queue_state_def)
 
 text \<open>
   The position of the last published state is the current term together with the

@@ -9,15 +9,17 @@ text \<open>
   The Java transcription of \<open>Model\<close> refines the abstract model of the abstract theories (\<open>State\<close> and the theories that import it).
   The relation \<open>linked initial_configuration state abstract_state\<close> holds between a Java state
   \<open>state\<close> and an abstract state \<open>abstract_state\<close> when the abstract state describes each node
-  (\<open>node_link\<close>), the in-memory state and the disk of each node that is not master-eligible are related
-  to it (\<open>memory_link\<close>, \<open>disk_link\<close>), and each message (\<open>wire_link\<close>) corresponds to it.
+  (\<open>node_link\<close>), the in-memory state and the set of recoverable disk states of each node that is not
+  master-eligible are related to it (\<open>memory_link\<close>, \<open>disk_link\<close>), and each message
+  (\<open>wire_link\<close>) corresponds to it.
 
   The abstract node of a master-eligible node is its state on disk, which its in-memory state writes
-  through to. The abstract node of any other node is frozen: nobody counts its votes or its acceptances,
-  so the abstract model need not follow what the worker of its \<open>AsyncPersistedState\<close> writes to disk, nor
-  the replacement of the disk of a coordinating-only node. The disk of such a node only has to be one that the
+  through to, and the set of states that it might recover is the singleton of that state. The abstract node
+  of any other node is frozen: nobody counts its votes or its acceptances, so the abstract model does not
+  follow what the node writes to disk. Every state that such a node might recover only has to be one that the
   abstract node could catch up with (\<open>disk_catch_up\<close>), because a node votes from its disk after a restart:
-  a restart makes the abstract node catch up with the disk that is read (\<open>simulate_restart_node\<close>).
+  a restart into a master-eligible role makes the abstract node catch up with the state that it chooses, once.
+  There is no ghost state: \<open>disk_catch_up\<close> is a declarative condition on one candidate.
 
   Every Java call is simulated by at most one abstract transition, or by a chain of silent
   transitions (\<open>abstract_moves\<close>), so the safety properties of the abstract model hold in the Java
@@ -384,10 +386,10 @@ lemma disk_configs_ok_stale:
   unfolding disk_configs_ok_def by simp
 
 text \<open>
-  What the abstract model needs to know about the in-memory state of a data node, because its worker
-  will write that state to disk, in terms of the abstract node of the node: the position that it has
-  accepted is that of a publication, is not behind the position of the abstract node, and is no later
-  than its current term. Its term is not behind that of the abstract node, and if it has accepted a
+  What the abstract model needs to know about the in-memory state of a node that is not master-eligible,
+  because it will write that state to disk or learn the term from it, in terms of the abstract node of
+  the node: the position that it has accepted is that of a publication, is not behind the position of
+  the abstract node, and is no later than its current term. Its term is not behind that of the abstract node, and if it has accepted a
   position other than the abstract node's then that position is from a term that is no earlier than
   the abstract node's: the node accepts a publication only in its current term, and its term only grows.
 \<close>
@@ -402,28 +404,27 @@ definition memory_link :: "abstract_state \<Rightarrow> node \<Rightarrow> node_
     \<and> (normalized (last_accepted_position memory_node) = position_of_tip_of (publications_accepted abstract_state node)
        \<or> current_term_of abstract_state node \<le> position_term (last_accepted_position memory_node))"
 
-lemma disk_of_memory_of_disk[simp]: "disk_of (memory_of_disk role node_disk_state) = node_disk_state"
-  by (cases node_disk_state) (simp add: disk_of_def memory_of_disk_def)
-
 text \<open>
   How the disk of a node that is not master-eligible may differ from the abstract node of the node:
   \<open>disk_catch_up initial_configuration abstract_state node disk\<close>. The restart simulation makes the
   abstract node catch up with \<open>disk\<close> using abstract transitions, and the conjuncts are what that needs:
   a join raises a term, and an acceptance needs a publication that was sent, from the current term.
 
-  The worker of a data node writes its term and then its last accepted state, from its in-memory
-  state, which has only moved forward from the state that the abstract node describes. So:
+  Every state that a data node, or a coordinating-only node, might recover satisfies it, and a master-eligible
+  node's state does too (\<open>node_link_disk_catch_up\<close>). The conjuncts:
 
   \<^item> The term on disk is not behind the term of the abstract node.
-  \<^item> The term of the position on disk is not ahead of the term on disk: the worker writes the term
-    before the state.
+  \<^item> The term of the position on disk is not ahead of the term on disk.
   \<^item> The position on disk is not behind the position of the abstract node.
   \<^item> Either the position on disk is the abstract node's, or it is that of a publication that was
     sent, from a term that is no earlier than the abstract node's. A node that accepts a
     publication is in its term, and its term does not go backwards.
-  \<^item> The state that the worker writes carries the stale configurations, so if the position on disk is
-    not the abstract node's then both configurations on disk are the stale marker.
+  \<^item> If the position on disk is not the abstract node's then both configurations on disk are the stale
+    marker. This is how a data node writes, and how a coordinating-only node replaces its disk.
   \<^item> The configurations on disk are those of the abstract node, or the stale marker.
+
+  The state on disk can be ahead of the abstract node in term, or in position: a candidate does not
+  have to be ahead of the in-memory state of the node. Nothing compares it with the in-memory state.
 \<close>
 
 definition disk_catch_up :: "config \<Rightarrow> abstract_state \<Rightarrow> node \<Rightarrow> node_disk_state \<Rightarrow> bool" where
@@ -441,77 +442,34 @@ definition disk_catch_up :: "config \<Rightarrow> abstract_state \<Rightarrow> n
     \<and> disk_configs_ok initial_configuration abstract_state node disk_node"
 
 text \<open>
-  What the disk of a node that is not master-eligible may hold. The disk of a master-eligible node
-  is what its in-memory state writes through to it, and \<open>linked\<close> says so separately.
+  What the recoverable states of a node that is not master-eligible may be. Those of a master-eligible node
+  are the singleton of what its in-memory state writes through to the disk, and \<open>linked\<close> says so separately.
 
-  The disk catches up with the abstract node (\<open>disk_catch_up\<close>), and is not ahead of the node's in-memory
-  state in term or position, where the worker of a data node gets what it writes.
+  The set is nonempty and every member is a state that the abstract node could catch up with
+  (\<open>disk_catch_up\<close>), whatever role the node has. Nothing bounds a member by the in-memory state:
+  after the node recovers an older state, another member can be ahead of the in-memory state of the node.
 
-  A coordinating-only node that has not yet replaced its disk (\<open>startup_persisted\<close> is \<open>Some\<close>) has the
-  disk that it read, which is exactly what the abstract node describes, and the term and the position
-  that it remembers are those on the disk. The position of its in-memory state is no later than its
-  term.
-
-  The worker of a data node claims the term and the state that it writes (\<open>Java_Claim_Persist\<close>), so the
-  disk also relates to the claims, which are snapshots of the in-memory state that the node has moved
-  on from.
-
-  \<^item> A claimed term is not behind the term on disk, and not ahead of the term in memory. If the node has
-    not joined a later term since then, the term in memory is the claimed term.
-  \<^item> If the worker has no claimed term then every term that the node has joined has been written, unless
-    the node has queued a write of the term since.
-  \<^item> A claimed state is not behind the position on disk and not ahead of the position in memory. The term
-    of its position is not ahead of the term that will be on disk when it is written: the claimed term,
-    if there is one, because the worker writes it first, and otherwise the term on disk. It is
-    the position of a publication that was sent, or has term zero, and, if it is not the position of the
-    abstract node, it is from a term that is no earlier than the abstract node's.
+  A coordinating-only node that has not yet replaced its disk (\<open>startup_persisted\<close> is \<open>Some\<close>)
+  remembers the term and the position of a member of the set, the one that it started from. The abstract node
+  need not be at that term and position: the member that the node started from can be ahead of it.
 \<close>
 
-definition claimed_term_link :: "node_memory_state \<Rightarrow> node_disk_state \<Rightarrow> bool" where
-  "claimed_term_link memory_node disk_node \<longleftrightarrow>
-    (case claimed_term memory_node of
-       None \<Rightarrow> True
-     | Some claimed \<Rightarrow> disk_term disk_node \<le> claimed
-       \<and> claimed \<le> current_term memory_node
-       \<and> (\<not> term_queued memory_node \<longrightarrow> current_term memory_node \<le> claimed))
-    \<and> (claimed_term memory_node = None \<and> \<not> term_queued memory_node \<longrightarrow>
-        current_term memory_node \<le> disk_term disk_node)"
-
-definition claimed_state_link ::
-  "abstract_state \<Rightarrow> node \<Rightarrow> node_memory_state \<Rightarrow> node_disk_state \<Rightarrow> bool" where
-  "claimed_state_link abstract_state node memory_node disk_node \<longleftrightarrow>
-    (case claimed_state memory_node of
-       None \<Rightarrow> True
-     | Some (claimed_position, claimed_value) \<Rightarrow>
-         normalized (disk_position disk_node) \<le> normalized claimed_position
-       \<and> normalized claimed_position \<le> normalized (last_accepted_position memory_node)
-       \<and> position_term claimed_position
-         \<le> (case claimed_term memory_node of None \<Rightarrow> disk_term disk_node | Some claimed \<Rightarrow> claimed)
-       \<and> (position_term claimed_position = 0
-          \<or> (\<exists>publication_history\<in>publications_sent abstract_state.
-                 position_of_tip_of publication_history = claimed_position))
-       \<and> (normalized claimed_position = position_of_tip_of (publications_accepted abstract_state node)
-          \<or> current_term_of abstract_state node \<le> position_term claimed_position))"
-
 definition disk_link ::
-  "config \<Rightarrow> abstract_state \<Rightarrow> node \<Rightarrow> node_memory_state \<Rightarrow> node_disk_state \<Rightarrow> bool" where
-  "disk_link initial_configuration abstract_state node memory_node disk_node \<longleftrightarrow>
-    (node_role memory_node \<noteq> Master_Eligible \<longrightarrow>
-        disk_catch_up initial_configuration abstract_state node disk_node
-        \<and> disk_term disk_node \<le> current_term memory_node
-        \<and> normalized (disk_position disk_node) \<le> normalized (last_accepted_position memory_node))
+  "config \<Rightarrow> abstract_state \<Rightarrow> node \<Rightarrow> node_memory_state \<Rightarrow> node_disk_state set \<Rightarrow> bool" where
+  "disk_link initial_configuration abstract_state node memory_node disks \<longleftrightarrow>
+    disks \<noteq> {}
+    \<and> (\<forall>disk_node\<in>disks. disk_catch_up initial_configuration abstract_state node disk_node)
     \<and> (node_role memory_node = Coordinating_Only \<longrightarrow>
-        position_term (last_accepted_position memory_node) \<le> current_term memory_node
-        \<and> (case startup_persisted memory_node of
-             None \<Rightarrow> True
-           | Some (startup_term, startup_position) \<Rightarrow>
-               startup_term = disk_term disk_node
-             \<and> startup_position = disk_position disk_node
-             \<and> disk_term disk_node = current_term_of abstract_state node
-             \<and> normalized (disk_position disk_node) = position_of_tip_of (publications_accepted abstract_state node)))
-    \<and> (node_role memory_node = Data_Only \<longrightarrow>
-        claimed_term_link memory_node disk_node
-        \<and> claimed_state_link abstract_state node memory_node disk_node)"
+        (case startup_persisted memory_node of
+           None \<Rightarrow> True
+         | Some (startup_term, startup_position) \<Rightarrow>
+             \<exists>disk_node\<in>disks. disk_term disk_node = startup_term \<and> disk_position disk_node = startup_position))"
+
+lemma disk_linkD:
+  assumes "disk_link initial_configuration abstract_state node memory_node disks"
+  shows "disks \<noteq> {}"
+    "disk_node \<in> disks \<Longrightarrow> disk_catch_up initial_configuration abstract_state node disk_node"
+  using assms unfolding disk_link_def by blast+
 
 text \<open>
   The ephemeral ID of a node is not something that the abstract model describes, so none of the links to a node's
@@ -520,10 +478,7 @@ text \<open>
 
 lemma ephemeral_id_fields[simp]:
   "current_term (memory\<lparr>ephemeral_id := i\<rparr>) = current_term memory"
-  "term_queued (memory\<lparr>ephemeral_id := i\<rparr>) = term_queued memory"
-  "state_queued (memory\<lparr>ephemeral_id := i\<rparr>) = state_queued memory"
-  "claimed_term (memory\<lparr>ephemeral_id := i\<rparr>) = claimed_term memory"
-  "claimed_state (memory\<lparr>ephemeral_id := i\<rparr>) = claimed_state memory"
+  "first_write_pending (memory\<lparr>ephemeral_id := i\<rparr>) = first_write_pending memory"
   "last_accepted_position (memory\<lparr>ephemeral_id := i\<rparr>) = last_accepted_position memory"
   "startup_persisted (memory\<lparr>ephemeral_id := i\<rparr>) = startup_persisted memory"
   "node_role (memory\<lparr>ephemeral_id := i\<rparr>) = node_role memory"
@@ -552,18 +507,9 @@ lemma memory_link_ephemeral_id[simp]:
    = memory_link abstract_state node memory"
   by (simp add: memory_link_def)
 
-lemma claimed_term_link_ephemeral_id[simp]:
-  "claimed_term_link (memory\<lparr>ephemeral_id := i\<rparr>) disk = claimed_term_link memory disk"
-  by (simp add: claimed_term_link_def split: option.splits)
-
-lemma claimed_state_link_ephemeral_id[simp]:
-  "claimed_state_link abstract_state node (memory\<lparr>ephemeral_id := i\<rparr>) disk
-   = claimed_state_link abstract_state node memory disk"
-  by (simp add: claimed_state_link_def split: option.splits prod.splits)
-
 lemma disk_link_ephemeral_id[simp]:
-  "disk_link initial_configuration abstract_state node (memory\<lparr>ephemeral_id := i\<rparr>) disk
-   = disk_link initial_configuration abstract_state node memory disk"
+  "disk_link initial_configuration abstract_state node (memory\<lparr>ephemeral_id := i\<rparr>) disks
+   = disk_link initial_configuration abstract_state node memory disks"
   by (simp add: disk_link_def split: option.splits prod.splits)
 
 text \<open>
@@ -575,13 +521,13 @@ text \<open>
   nothing more about it. The conjuncts are, in order:
   \<^item> A master-eligible node is linked to the abstract node (\<open>node_link\<close>).
   \<^item> A master-eligible node's publish votes were responses, which are in the messages.
-  \<^item> A master-eligible node's disk is what its in-memory state writes through to it.
-  \<^item> A data node's in-memory state is linked to the abstract node (\<open>memory_link\<close>).
+  \<^item> A master-eligible node might recover exactly what its in-memory state writes through to the disk.
+  \<^item> The in-memory state of a node that is not master-eligible is linked to the abstract node (\<open>memory_link\<close>).
   \<^item> A node that is not master-eligible has not won an election, and has no votes.
   \<^item> Every message is linked to the abstract state (\<open>wire_link\<close>), and publish requests are unique
     by position (\<open>wire_unique\<close>).
-  \<^item> The disk of a node that is not master-eligible is related to the abstract node and to its
-    in-memory state (\<open>disk_link\<close>).
+  \<^item> The recoverable states of a node that is not master-eligible are related to the abstract node
+    (\<open>disk_link\<close>).
 \<close>
 
 definition linked :: "config \<Rightarrow> java_state \<Rightarrow> abstract_state \<Rightarrow> bool" where
@@ -597,8 +543,8 @@ definition linked :: "config \<Rightarrow> java_state \<Rightarrow> abstract_sta
             (last_published_position (java_memory state leader))
           \<in> java_messages state)
     \<and> (\<forall>node. \<not> java_decommissioned state node \<longrightarrow> node_role (java_memory state node) = Master_Eligible \<longrightarrow>
-        java_disk state node = disk_of (java_memory state node))
-    \<and> (\<forall>node. \<not> java_decommissioned state node \<longrightarrow> node_role (java_memory state node) = Data_Only \<longrightarrow>
+        java_disks state node = {disk_of (java_memory state node)})
+    \<and> (\<forall>node. \<not> java_decommissioned state node \<longrightarrow> node_role (java_memory state node) \<noteq> Master_Eligible \<longrightarrow>
         memory_link abstract_state node (java_memory state node))
     \<and> (\<forall>node. \<not> java_decommissioned state node \<longrightarrow> node_role (java_memory state node) \<noteq> Master_Eligible \<longrightarrow>
         \<not> election_won (java_memory state node)
@@ -612,7 +558,7 @@ definition linked :: "config \<Rightarrow> java_state \<Rightarrow> abstract_sta
             abstract_state
             node
             (java_memory state node)
-            (java_disk state node))"
+            (java_disks state node))"
 
 lemma linkedD:
   assumes "linked initial_configuration state abstract_state"
@@ -629,8 +575,8 @@ lemma linkedD:
     "message \<in> java_messages state \<Longrightarrow> wire_link abstract_state message"
     "wire_unique (java_messages state)"
     "\<not> java_decommissioned state node \<Longrightarrow> node_role (java_memory state node) = Master_Eligible \<Longrightarrow>
-      java_disk state node = disk_of (java_memory state node)"
-    "\<not> java_decommissioned state node \<Longrightarrow> node_role (java_memory state node) = Data_Only \<Longrightarrow>
+      java_disks state node = {disk_of (java_memory state node)}"
+    "\<not> java_decommissioned state node \<Longrightarrow> node_role (java_memory state node) \<noteq> Master_Eligible \<Longrightarrow>
       memory_link abstract_state node (java_memory state node)"
     "\<not> java_decommissioned state node \<Longrightarrow> node_role (java_memory state node) \<noteq> Master_Eligible \<Longrightarrow>
       \<not> election_won (java_memory state node)"
@@ -640,7 +586,7 @@ lemma linkedD:
           abstract_state
           node
           (java_memory state node)
-          (java_disk state node)"
+          (java_disks state node)"
     "\<not> java_decommissioned state node \<Longrightarrow> node_role (java_memory state node) \<noteq> Master_Eligible \<Longrightarrow>
       join_votes (java_memory state node) = {}"
     "\<not> java_decommissioned state node \<Longrightarrow> node_role (java_memory state node) \<noteq> Master_Eligible \<Longrightarrow>
@@ -660,92 +606,16 @@ definition grows :: "abstract_state \<Rightarrow> abstract_state \<Rightarrow> b
     \<and> publications_committed before \<subseteq> publications_committed after"
 
 text \<open>
-  A call that changes the in-memory state of a node that is not master-eligible, but not its role, its
-  claims, what it remembers of its startup or its disk, keeps \<open>disk_link\<close> if the term and the position of a
-  data node do not go backwards, and its term only changes when it queues a write of the term; and if the
-  position of a coordinating-only node does not go backwards, and its position is no later than its term.
+  A call that changes the in-memory state of a node that is not master-eligible, but not its role or what
+  it remembers of its startup, and writes nothing to disk, keeps \<open>disk_link\<close>.
 \<close>
 
-lemma claimed_term_link_update:
-  assumes "claimed_term_link memory_node disk_node"
-    "claimed_term new_memory_node = claimed_term memory_node"
-    "current_term memory_node \<le> current_term new_memory_node"
-    "\<not> term_queued new_memory_node \<longrightarrow> \<not> term_queued memory_node
-                                     \<and> current_term new_memory_node = current_term memory_node"
-  shows "claimed_term_link new_memory_node disk_node"
-  using assms unfolding claimed_term_link_def by (cases "claimed_term memory_node") (auto intro: order_trans)
-
-lemma claimed_state_link_update:
-  assumes "claimed_state_link abstract_state node memory_node disk_node"
-    "claimed_state new_memory_node = claimed_state memory_node"
-    "claimed_term new_memory_node = claimed_term memory_node"
-    "normalized (last_accepted_position memory_node) \<le> normalized (last_accepted_position new_memory_node)"
-  shows "claimed_state_link abstract_state node new_memory_node disk_node"
-  using assms unfolding claimed_state_link_def
-  by (cases "claimed_state memory_node") (auto split: prod.splits intro: order_trans)
-
 lemma disk_link_memory_update:
-  assumes "disk_link initial_configuration abstract_state node memory_node disk_node"
+  assumes "disk_link initial_configuration abstract_state node memory_node disks"
     "node_role new_memory_node = node_role memory_node"
     "startup_persisted new_memory_node = startup_persisted memory_node"
-    "claimed_term new_memory_node = claimed_term memory_node"
-    "claimed_state new_memory_node = claimed_state memory_node"
-    "node_role memory_node = Data_Only \<Longrightarrow>
-      current_term memory_node \<le> current_term new_memory_node
-      \<and> normalized (last_accepted_position memory_node) \<le> normalized (last_accepted_position new_memory_node)
-      \<and> (\<not> term_queued new_memory_node \<longrightarrow> \<not> term_queued memory_node
-                                         \<and> current_term new_memory_node = current_term memory_node)"
-    "node_role memory_node = Coordinating_Only \<Longrightarrow>
-      current_term memory_node \<le> current_term new_memory_node
-      \<and> normalized (last_accepted_position memory_node) \<le> normalized (last_accepted_position new_memory_node)
-      \<and> position_term (last_accepted_position new_memory_node) \<le> current_term new_memory_node"
-  shows "disk_link initial_configuration abstract_state node new_memory_node disk_node"
-proof (cases "node_role memory_node = Master_Eligible")
-  case True
-  then show ?thesis using assms(2) unfolding disk_link_def by simp
-next
-  case not_master: False
-  from assms(1) not_master have old:
-    "disk_catch_up initial_configuration abstract_state node disk_node"
-    "disk_term disk_node \<le> current_term memory_node"
-    "normalized (disk_position disk_node) \<le> normalized (last_accepted_position memory_node)"
-    unfolding disk_link_def by simp_all
-  show ?thesis
-  proof (cases "node_role memory_node = Data_Only")
-    case data: True
-    note facts = assms(6)[OF data]
-    from assms(1) data have claims: "claimed_term_link memory_node disk_node"
-      "claimed_state_link abstract_state node memory_node disk_node"
-      unfolding disk_link_def by simp_all
-    have "claimed_term_link new_memory_node disk_node"
-      by (rule claimed_term_link_update[OF claims(1) assms(4)]) (use facts in blast)+
-    moreover have "claimed_state_link abstract_state node new_memory_node disk_node"
-      by (rule claimed_state_link_update[OF claims(2) assms(5,4)]) (use facts in blast)
-    moreover have "disk_term disk_node \<le> current_term new_memory_node"
-      using old(2) facts by (blast intro: order_trans)
-    moreover have "normalized (disk_position disk_node) \<le> normalized (last_accepted_position new_memory_node)"
-      using old(3) facts by (blast intro: order_trans)
-    ultimately show ?thesis using old(1) assms(2) data unfolding disk_link_def by simp
-  next
-    case not_data: False
-    with not_master have coordinating: "node_role memory_node = Coordinating_Only"
-      by (cases "node_role memory_node") simp_all
-    note facts = assms(7)[OF coordinating]
-    from assms(1) coordinating have extra:
-      "position_term (last_accepted_position memory_node) \<le> current_term memory_node"
-      "case startup_persisted memory_node of
-         None \<Rightarrow> True
-       | Some (startup_term, startup_position) \<Rightarrow>
-           startup_term = disk_term disk_node
-         \<and> startup_position = disk_position disk_node
-         \<and> disk_term disk_node = current_term_of abstract_state node
-         \<and> normalized (disk_position disk_node) = position_of_tip_of (publications_accepted abstract_state node)"
-      unfolding disk_link_def by simp_all
-    show ?thesis
-      using old extra facts assms(2,3) coordinating unfolding disk_link_def
-      by (auto simp: order_trans)
-  qed
-qed
+  shows "disk_link initial_configuration abstract_state node new_memory_node disks"
+  using assms unfolding disk_link_def by simp
 
 lemma wire_frame:
   "grows abstract_state next_abstract_state \<Longrightarrow> wire_link abstract_state message \<Longrightarrow>
@@ -877,34 +747,11 @@ proof -
   then show ?thesis using assms(1,2) unfolding disk_catch_up_def grows_def eqs by blast
 qed
 
-lemma claimed_state_link_frame:
-  assumes "claimed_state_link abstract_state node memory_node disk_node" "grows abstract_state next_abstract_state"
-    "node_frame abstract_state next_abstract_state node"
-  shows "claimed_state_link next_abstract_state node memory_node disk_node"
-proof -
-  from assms(3) have eqs: "current_term_of next_abstract_state node = current_term_of abstract_state node"
-    "publications_accepted next_abstract_state node = publications_accepted abstract_state node"
-    unfolding node_frame_def by metis+
-  show ?thesis using assms(1,2) unfolding claimed_state_link_def grows_def eqs
-    by (cases "claimed_state memory_node") (auto split: prod.splits)
-qed
-
 lemma disk_link_frame:
-  assumes "disk_link initial_configuration abstract_state node memory_node disk_node"
+  assumes "disk_link initial_configuration abstract_state node memory_node disks"
     "grows abstract_state next_abstract_state" "node_frame abstract_state next_abstract_state node"
-  shows "disk_link initial_configuration next_abstract_state node memory_node disk_node"
-proof -
-  from assms(3) have eqs: "current_term_of next_abstract_state node = current_term_of abstract_state node"
-    "publications_accepted next_abstract_state node = publications_accepted abstract_state node"
-    unfolding node_frame_def by metis+
-  have catch_up: "node_role memory_node \<noteq> Master_Eligible \<Longrightarrow>
-      disk_catch_up initial_configuration next_abstract_state node disk_node"
-    using assms(1) disk_catch_up_frame[OF _ assms(2,3)] unfolding disk_link_def by blast
-  have claims: "node_role memory_node = Data_Only \<Longrightarrow>
-      claimed_state_link next_abstract_state node memory_node disk_node"
-    using assms(1) claimed_state_link_frame[OF _ assms(2,3)] unfolding disk_link_def by blast
-  show ?thesis using assms(1) catch_up claims unfolding disk_link_def eqs by blast
-qed
+  shows "disk_link initial_configuration next_abstract_state node memory_node disks"
+  using assms disk_catch_up_frame[OF _ assms(2,3)] unfolding disk_link_def by blast
 
 lemma node_link_quorum_commits:
   assumes "node_link initial_configuration abstract_state node node_memory_state"
@@ -1113,7 +960,7 @@ lemma link_update:
   assumes grown: "grows abstract_state next_abstract_state"
   assumes same: "\<And>other_node. other_node \<noteq> node \<Longrightarrow>
     java_memory new_state other_node = java_memory state other_node
-    \<and> java_disk new_state other_node = java_disk state other_node"
+    \<and> java_disks new_state other_node = java_disks state other_node"
   assumes linked_node: "node_role (java_memory new_state node) = Master_Eligible \<Longrightarrow>
     node_link initial_configuration next_abstract_state node (java_memory new_state node)"
   assumes frame: "\<And>other_node. other_node \<noteq> node \<Longrightarrow> node_frame
@@ -1121,7 +968,7 @@ lemma link_update:
                                                        next_abstract_state
                                                        other_node"
   assumes disk: "node_role (java_memory new_state node) = Master_Eligible \<Longrightarrow>
-    java_disk new_state node = disk_of (java_memory new_state node)"
+    java_disks new_state node = {disk_of (java_memory new_state node)}"
   assumes replies: "node_role (java_memory new_state node) = Master_Eligible \<Longrightarrow>
     \<forall>voter\<in>publish_votes (java_memory new_state node).
       Response_Msg
@@ -1130,7 +977,7 @@ lemma link_update:
           (address_of new_state node)
           (last_published_position (java_memory new_state node))
         \<in> java_messages new_state"
-  assumes mem_link: "node_role (java_memory new_state node) = Data_Only \<Longrightarrow>
+  assumes mem_link: "node_role (java_memory new_state node) \<noteq> Master_Eligible \<Longrightarrow>
     memory_link next_abstract_state node (java_memory new_state node)"
   assumes no_won: "node_role (java_memory new_state node) \<noteq> Master_Eligible \<Longrightarrow>
     \<not> election_won (java_memory new_state node)
@@ -1142,7 +989,7 @@ lemma link_update:
         next_abstract_state
         node
         (java_memory new_state node)
-        (java_disk new_state node)"
+        (java_disks new_state node)"
   assumes messages: "java_messages state \<subseteq> java_messages new_state"
   assumes news: "\<And>message. message \<in> java_messages new_state \<Longrightarrow> message \<notin> java_messages state \<Longrightarrow>
     wire_link next_abstract_state message"
@@ -1188,7 +1035,7 @@ proof -
   qed
   moreover have "\<not> java_decommissioned new_state other_node \<longrightarrow>
       node_role (java_memory new_state other_node) = Master_Eligible \<longrightarrow>
-      java_disk new_state other_node = disk_of (java_memory new_state other_node)" for other_node
+      java_disks new_state other_node = {disk_of (java_memory new_state other_node)}" for other_node
   proof (cases "other_node = node")
     case True
     then show ?thesis using disk by simp
@@ -1197,7 +1044,7 @@ proof -
     then show ?thesis using linkedD(5)[OF old, of other_node] same[of other_node] alive_other[of other_node] by auto
   qed
   moreover have "\<not> java_decommissioned new_state other_node \<longrightarrow>
-      node_role (java_memory new_state other_node) = Data_Only \<longrightarrow>
+      node_role (java_memory new_state other_node) \<noteq> Master_Eligible \<longrightarrow>
       memory_link next_abstract_state other_node (java_memory new_state other_node)"
     for other_node
   proof (cases "other_node = node")
@@ -1230,7 +1077,7 @@ proof -
           next_abstract_state
           other_node
           (java_memory new_state other_node)
-          (java_disk new_state other_node)"
+          (java_disks new_state other_node)"
     for other_node
   proof (cases "other_node = node")
     case True
@@ -1249,8 +1096,8 @@ qed
 lemma linked_initial:
   "linked initial_configuration java_initial (abstract_model.bootstrapped initial_configuration)"
   unfolding linked_def wire_unique_def
-  by (simp add: java_initial_def java_memory_def java_disk_def java_decommissioned_def unstarted_memory_def unstarted_disk_def
-      disk_link_def disk_catch_up_def disk_configs_ok_def abstract_model.bootstrapped_def normalized_def stale_config_def)
+  by (simp add: java_initial_def java_memory_def java_disks_def java_decommissioned_def unstarted_memory_def unstarted_disk_def
+      disk_link_def memory_link_def disk_catch_up_def disk_configs_ok_def abstract_model.bootstrapped_def normalized_def stale_config_def)
 
 text \<open>
   \<open>java_put\<close> unfolded for a condition that fails, and one that holds.
@@ -1277,10 +1124,199 @@ lemma java_put_accepted:
     (java_set
          state
          node
-         (if node_role new_node_memory_state = Master_Eligible then disk_of new_node_memory_state else java_disk state node)
+         (if node_role new_node_memory_state = Master_Eligible then {disk_of new_node_memory_state} else java_disks state node)
          new_node_memory_state)
       \<lparr>java_messages := java_messages state \<union> new_messages\<rparr>"
   by (simp add: java_put_def)
+
+section \<open>Candidates that the abstract node can catch up with\<close>
+
+text \<open>
+  Supporting lemmas for the states that a node that is not master-eligible might recover.
+  Only the lemmas that are needed to establish \<open>disk_catch_up\<close> of a state that is newly a candidate, and
+  the bounds of the memory that is rebuilt from a candidate, appear here. The constructions of the
+  abstract state that catch up with a candidate are in \<open>catch_up_correct\<close>, which is used when the node
+  restarts into a master-eligible role.
+\<close>
+
+lemma position_le_zero: "position \<le> position_zero \<Longrightarrow> position = position_zero"
+  by (cases position) (auto simp: position_le_iff)
+
+lemma normalized_zero_least:
+  assumes "normalized position \<le> position_zero"
+  shows "normalized position = position_zero"
+  using assms by (cases position) (auto simp: normalized_def position_le_iff)
+
+text \<open>
+  Lemma 1. The state of a linked master-eligible node, which is what it might recover, is a state that the abstract
+  node has caught up with already.
+\<close>
+
+lemma node_link_disk_catch_up:
+  assumes reach: "abstract_model.abstract_reachable initial_configuration abstract_state"
+    and linked_node: "node_link initial_configuration abstract_state node memory_node"
+  shows "disk_catch_up initial_configuration abstract_state node (disk_of memory_node)"
+proof -
+  have persisted: "persisted_link initial_configuration abstract_state node memory_node"
+    using linked_node unfolding node_link_def by blast
+  have term_eq: "current_term memory_node = current_term_of abstract_state node"
+    and tip: "normalized (last_accepted_position memory_node) = position_of_tip_of (publications_accepted abstract_state node)"
+    and configs: "disk_configs_ok initial_configuration abstract_state node (disk_of memory_node)"
+    using persisted unfolding persisted_link_disk by simp_all
+  have "position_term (last_accepted_position memory_node) \<le> current_term memory_node"
+  proof (cases "publications_accepted abstract_state node = []")
+    case True
+    then show ?thesis using tip by (auto simp: normalized_def split: if_splits)
+  next
+    case False
+    have "position_term (last_accepted_position memory_node) = term_of_tip_of (publications_accepted abstract_state node)"
+      using arg_cong[where f = position_term, OF tip] by simp
+    then show ?thesis
+      using single_state.accepted_term_current[OF single_state.accepted_term_current_invariant[OF reach], of node] term_eq by simp
+  qed
+  then show ?thesis using term_eq tip configs unfolding disk_catch_up_def disk_of_def by simp
+qed
+
+text \<open>
+  Lemma 1, continued. A state that the abstract node could catch up with bounds the in-memory state of a
+  node that is rebuilt from it, whatever the role of the node, in the way that \<open>memory_link\<close> says:
+  a position that equals that of the abstract node is that of a publication that was sent, because
+  the abstract history is reachable.
+\<close>
+
+lemma disk_catch_up_memory_link:
+  assumes reach: "abstract_model.abstract_reachable initial_configuration abstract_state"
+    and catch_up: "disk_catch_up initial_configuration abstract_state node disk_node"
+    and term_eq: "current_term memory_node = disk_term disk_node"
+    and position_eq: "last_accepted_position memory_node = disk_position disk_node"
+  shows "memory_link abstract_state node memory_node"
+proof -
+  have term_le: "current_term_of abstract_state node \<le> disk_term disk_node"
+    and position_term_le: "position_term (disk_position disk_node) \<le> disk_term disk_node"
+    and position_le: "position_of_tip_of (publications_accepted abstract_state node) \<le> normalized (disk_position disk_node)"
+    and position_cases: "normalized (disk_position disk_node) = position_of_tip_of (publications_accepted abstract_state node)
+                         \<or> ((\<exists>publication_history\<in>publications_sent abstract_state.
+                                position_of_tip_of publication_history = disk_position disk_node)
+                            \<and> current_term_of abstract_state node \<le> position_term (disk_position disk_node))"
+    using catch_up unfolding disk_catch_up_def by blast+
+  have provenance: "position_term (disk_position disk_node) = 0
+      \<or> (\<exists>publication_history\<in>publications_sent abstract_state.
+            position_of_tip_of publication_history = disk_position disk_node)"
+  proof (cases "position_term (disk_position disk_node) = 0")
+    case True
+    then show ?thesis by simp
+  next
+    case nonzero: False
+    show ?thesis
+    proof (cases "normalized (disk_position disk_node) = position_of_tip_of (publications_accepted abstract_state node)")
+      case True
+      have same: "disk_position disk_node = position_of_tip_of (publications_accepted abstract_state node)"
+        using True nonzero by (simp add: normalized_def)
+      have accepted: "publications_accepted abstract_state node \<noteq> []"
+        using same nonzero by (cases "publications_accepted abstract_state node") auto
+      have "publications_accepted abstract_state node \<in> publications_sent abstract_state"
+        using single_state.accepted_history_published[OF single_state.accepted_history_published_invariant[OF reach], of node] accepted
+        by simp
+      then show ?thesis using same by auto
+    next
+      case False
+      then show ?thesis using position_cases by blast
+    qed
+  qed
+  show ?thesis
+    unfolding memory_link_def term_eq position_eq using provenance position_le position_term_le term_le position_cases
+    by blast
+qed
+
+text \<open>
+  Lemma 2. Changing the value, and replacing both configurations by the stale marker, while keeping the
+  term and the position, preserves the catch-up condition, even if the position is ahead of the abstract
+  node's. This is what the replacement of the disk of a coordinating-only node does to the state that it
+  started from, and what a data node does to what it writes.
+\<close>
+
+lemma disk_catch_up_stale:
+  assumes catch_up: "disk_catch_up initial_configuration abstract_state node disk_node"
+    and "disk_term new_disk = disk_term disk_node" "disk_position new_disk = disk_position disk_node"
+    and "disk_accepted_configuration new_disk = stale_config" "disk_committed_configuration new_disk = stale_config"
+  shows "disk_catch_up initial_configuration abstract_state node new_disk"
+  using assms(2-) catch_up disk_configs_ok_stale[of new_disk initial_configuration abstract_state node]
+  unfolding disk_catch_up_def by simp
+
+lemma disk_catch_up_replaced:
+  assumes "disk_catch_up initial_configuration abstract_state node disk_node"
+  shows "disk_catch_up initial_configuration abstract_state node (replaced_disk (disk_term disk_node) (disk_position disk_node))"
+  by (rule disk_catch_up_stale[OF assms]) simp_all
+
+text \<open>
+  Lemma 3. A commit that a data node that is not master-eligible accepts makes a state that the abstract node could
+  catch up with, from the bounds on its in-memory state, the commit guard (the term of the commit is the node's
+  current term, and its position is the accepted one), and the stale configurations. It is
+  the same candidate whether it replaces the set of recoverable states or is added to it, and the
+  other candidates of the set are not involved. The commit is for a publication that was sent, because the
+  accepted position is, so no further provenance of the commit is needed.
+\<close>
+
+lemma data_commit_disk_catch_up:
+  assumes reach: "abstract_model.abstract_reachable initial_configuration abstract_state"
+    and mem_link: "memory_link abstract_state node memory_node"
+    and term_ok: "position_term position = current_term memory_node"
+    and position_ok: "position = last_accepted_position memory_node"
+  shows "disk_catch_up initial_configuration abstract_state node (data_commit_disk memory_node)"
+proof -
+  have provenance: "position_term (last_accepted_position memory_node) = 0
+      \<or> (\<exists>publication_history\<in>publications_sent abstract_state.
+            position_of_tip_of publication_history = last_accepted_position memory_node)"
+    and tip_le: "position_of_tip_of (publications_accepted abstract_state node)
+                 \<le> normalized (last_accepted_position memory_node)"
+    and term_le: "current_term_of abstract_state node \<le> current_term memory_node"
+    and cases: "normalized (last_accepted_position memory_node) = position_of_tip_of (publications_accepted abstract_state node)
+                \<or> current_term_of abstract_state node \<le> position_term (last_accepted_position memory_node)"
+    using mem_link unfolding memory_link_def by blast+
+  have "current_term memory_node = position_term (last_accepted_position memory_node)"
+    using term_ok position_ok by simp
+  with term_le have term_le': "current_term_of abstract_state node \<le> position_term (last_accepted_position memory_node)"
+    by simp
+  have either: "normalized (last_accepted_position memory_node) = position_of_tip_of (publications_accepted abstract_state node)
+      \<or> ((\<exists>publication_history\<in>publications_sent abstract_state.
+             position_of_tip_of publication_history = last_accepted_position memory_node)
+         \<and> current_term_of abstract_state node \<le> position_term (last_accepted_position memory_node))"
+  proof (cases "position_term (last_accepted_position memory_node) = 0")
+    case True
+    then have z: "normalized (last_accepted_position memory_node) = position_zero" by (simp add: normalized_def)
+    from tip_le have "position_of_tip_of (publications_accepted abstract_state node) \<le> position_zero" by (simp only: z)
+    then have "position_of_tip_of (publications_accepted abstract_state node) = position_zero" by (rule position_le_zero)
+    then show ?thesis using z by simp
+  next
+    case False
+    then show ?thesis using provenance term_le' cases by metis
+  qed
+  show ?thesis
+    unfolding disk_catch_up_def
+    using either tip_le term_le' disk_configs_ok_stale
+    by (auto simp: data_commit_disk_def)
+qed
+
+text \<open>
+  Lemma 4. The frame lemmas \<open>memory_link_frame\<close>, \<open>disk_catch_up_frame\<close> and \<open>disk_link_frame\<close> lift across
+  any step of the abstract model that grows the sets of messages and leaves the node alone. A candidate
+  that is added to the recoverable states is a candidate in the abstract state that the commit is simulated in,
+  because the node is not changed by it.
+\<close>
+
+lemma disk_link_insert:
+  assumes "disk_link initial_configuration abstract_state node memory_node disks"
+    "disk_catch_up initial_configuration abstract_state node new_disk"
+    "node_role new_memory_node = node_role memory_node"
+    "node_role memory_node \<noteq> Coordinating_Only \<or> startup_persisted new_memory_node = startup_persisted memory_node"
+  shows "disk_link initial_configuration abstract_state node new_memory_node (insert new_disk disks)"
+  using assms unfolding disk_link_def by (auto split: option.splits prod.splits)
+
+lemma disk_link_replace:
+  assumes "disk_catch_up initial_configuration abstract_state node new_disk"
+    "node_role new_memory_node \<noteq> Coordinating_Only \<or> startup_persisted new_memory_node = None"
+  shows "disk_link initial_configuration abstract_state node new_memory_node {new_disk}"
+  using assms unfolding disk_link_def by (auto split: option.splits)
 
 section \<open>Simulation of each call\<close>
 
@@ -1330,22 +1366,22 @@ lemma master_node_update:
   assumes same_ephemeral_id: "ephemeral_id new_node_state = ephemeral_id (java_memory state node)"
   shows "linked
              initial_configuration
-             ((java_set state node (disk_of new_node_state) new_node_state)\<lparr>java_messages := new_messages\<rparr>)
+             ((java_set state node {disk_of new_node_state} new_node_state)\<lparr>java_messages := new_messages\<rparr>)
              next_abstract_state"
 proof (rule link_update[OF link grown _ _ frame])
   show "\<And>other_node. other_node \<noteq> node \<Longrightarrow>
-      java_memory ((java_set state node (disk_of new_node_state) new_node_state)\<lparr>java_messages := new_messages\<rparr>) other_node
+      java_memory ((java_set state node {disk_of new_node_state} new_node_state)\<lparr>java_messages := new_messages\<rparr>) other_node
         = java_memory state other_node
-      \<and> java_disk ((java_set state node (disk_of new_node_state) new_node_state)\<lparr>java_messages := new_messages\<rparr>) other_node
-        = java_disk state other_node"
+      \<and> java_disks ((java_set state node {disk_of new_node_state} new_node_state)\<lparr>java_messages := new_messages\<rparr>) other_node
+        = java_disks state other_node"
     by simp
-  show "node_role (java_memory ((java_set state node (disk_of new_node_state) new_node_state)\<lparr>java_messages := new_messages\<rparr>) node)
+  show "node_role (java_memory ((java_set state node {disk_of new_node_state} new_node_state)\<lparr>java_messages := new_messages\<rparr>) node)
           = Master_Eligible \<Longrightarrow>
         node_link
             initial_configuration
             next_abstract_state
             node
-            (java_memory ((java_set state node (disk_of new_node_state) new_node_state)\<lparr>java_messages := new_messages\<rparr>) node)"
+            (java_memory ((java_set state node {disk_of new_node_state} new_node_state)\<lparr>java_messages := new_messages\<rparr>) node)"
     using node_linked master(1) by simp
 qed (use master replies messages news unique same_ephemeral_id in \<open>simp_all\<close>)
 
