@@ -116,7 +116,7 @@ text \<open>
   the term of the committed state that it writes, asynchronously after its first write
   (\<open>GatewayMetaState.DataOnlyPersistedState\<close>), and replaces both voting
   configurations of the state that it writes with a marker configuration
-  (\<open>AsyncPersistedState.resetVotingConfiguration\<close>). The marker contains the single ID
+  (\<open>DataOnlyPersistedState.resetVotingConfiguration\<close>). The marker contains the single ID
   \<open>STALE_STATE_CONFIG_NODE_ID\<close>, which no real node has. A node that later restarts as
   master-eligible reads this state back. It cannot win an election with such a configuration,
   because no vote is ever cast by the marker's node. The model represents the marker as

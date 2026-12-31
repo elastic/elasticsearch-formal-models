@@ -26,7 +26,9 @@ state, so the data-only writer never persists a new term with an old accepted st
 ### Recovery sets
 
 A started node has a nonempty set D of **possible recovery states**, each a complete `node_disk_state` (term, accepted
-position, value and both configurations, never mixed). D abstracts uncertainty about recovery, including outstanding
+position, accepted value, and both the last-accepted and last-committed voting configurations). Each candidate is a
+snapshot of a single write: the fields of one candidate are never mixed with those of another, so a recovered node never
+combines, say, the term of one write with the accepted state of a different one. D abstracts uncertainty about recovery, including outstanding
 asynchronous writes. It is not a list of copies or a queue, and there are no worker, ordering or completion steps.
 
 - A master-eligible node writes through synchronously, so D is the singleton of what it persisted.
@@ -36,9 +38,12 @@ asynchronous writes. It is not a list of copies or a queue, and there are no wor
   worker, having completed a newer write, would exclude. Term advances and acceptances leave D unchanged.
 - The first successful commit of a coordinating-only node replaces D with `replaced_disk` of the pair that it read at startup.
 - A restart `Java_Restart node role chosen_disk` chooses any member of D (an invalid choice stutters, and every valid choice is
-  possible). A master-eligible restart reads the full state and collapses D to the chosen state. A data-only restart reads
+  possible). A master-eligible restart reads the full state and collapses D to the chosen state (this matters when |D| > 1, e.g. for a node
+  that was not master-eligible before the restart and so may have several possible recoveries). A data-only restart reads
   only the term and position (a skeleton with the placeholder value and stale configurations). Both ineligible roles keep D.
-- The abstract node of a master-ineligible node is **frozen**, including across role changes. Only a restart into a
+- The **abstract node** is the node's state in the abstract protocol model (`Abstract/State`), the idealised state against which
+  the Java model is checked (see `Java/Link`). Each Java node is linked to one abstract node, which holds its term, last accepted
+  state and configurations as the protocol sees them. The abstract node of a master-ineligible node is **frozen**, including across role changes. Only a restart into a
   master-eligible role catches the abstract node up with the chosen state (`catch_up_correct`).
 
 Only **successful writes** are modelled, for every role. A restart carries no caller obligations.
